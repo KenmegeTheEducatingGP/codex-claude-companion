@@ -8,6 +8,12 @@
 
 ## 1.3.0 release candidate: delegate in either direction
 
+Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
+the Codex account's model IDs and efforts, and the flags advertised by Claude
+Code. Add `--json` for scripts. The command lists capabilities without starting
+a model turn or resuming jobs. Claude CLI flags do not establish which models
+your subscription includes.
+
 The 1.3.0 candidate is unreleased. Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. Run these from the origin session in a Git checkout with both CLIs and tmux available. Replace the prompt and verification command for your repository:
 
 ```sh
@@ -786,7 +792,10 @@ test/
 
 The Claude Code plugin subtree under `plugins/codex/` now supplies the packaged
 Codex delivery adapter used by the durable bridge; it is no longer
-reference-only. Its Codex prompt guidance tracks the current OpenAI model family:
-`gpt-5.5` for complex coding/research work, `gpt-5.4-mini` for lighter
-subtasks, and the `spark` shortcut for `gpt-5.3-codex-spark` preview runs when
-that model is available to the user.
+reference-only. Choose a model available to your account and binary. The
+[OpenAI model guide](https://learn.chatgpt.com/docs/models) describes Astra for
+complex work, Sol for general coding, Terra for writing and visual work, and
+Luna for focused high-volume tasks. Spark is a legacy compatibility selector;
+GPT-5.3-Codex-Spark is retired in Codex. Claude Code supports rolling `opus`,
+`sonnet`, and `haiku` aliases with `--model`. Existing review defaults remain
+as described above. See [model selection](docs/bridge-migration.md#the-config-file).

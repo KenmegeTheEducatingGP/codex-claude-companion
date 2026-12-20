@@ -57,6 +57,18 @@ function sandboxName(value) {
     }[value?.type] ?? (typeof value === "string" ? value : null)
   );
 }
+
+function approvalPolicyName(policy) {
+  if (typeof policy === "string" && policy.trim()) return policy;
+  // The full policy remains in the private thread/start record. The v2
+  // receipt has a string field for the policy name.
+  const granular = policy?.granular;
+  if (granular && ["mcp_elicitations", "rules", "sandbox_approval"].every(
+    key => typeof granular[key] === "boolean"
+  )) return "granular";
+  return null;
+}
+
 async function runCodexWorkerInner(spec) {
   if (spec.brokerAuthority !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(spec.workerCapabilityToken ?? ""))
     throw new Error("invalid runner authority");
@@ -209,19 +221,20 @@ async function runCodexWorkerInner(spec) {
     if (request.worker.model && start.model !== request.worker.model)
       throw new Error("resolved model mismatch");
     const sandbox = sandboxName(start.sandbox);
-    if (!sandbox || typeof start.approvalPolicy !== "string")
+    const approvalPolicy = approvalPolicyName(start.approvalPolicy);
+    if (!sandbox || !approvalPolicy)
       throw new Error("thread/start missing effective settings");
     if (
       (params.sandbox && params.sandbox !== sandbox) ||
-      (params.approvalPolicy && params.approvalPolicy !== start.approvalPolicy)
+      (params.approvalPolicy && params.approvalPolicy !== approvalPolicy)
     )
       throw new Error("effective profile mismatch");
     effective = {
       sandbox,
-      approvalPolicy: start.approvalPolicy,
+      approvalPolicy,
       permissionMode: null,
       model: start.model,
-      effort: start.reasoningEffort ?? request.worker.effort ?? null
+      effort: request.worker.effort ?? start.reasoningEffort ?? null
     };
     identity.permissionVerification = "verified";
     atomic(spec.identityFile, identity);
@@ -229,8 +242,7 @@ async function runCodexWorkerInner(spec) {
       client.request("turn/start", {
         threadId,
         input: [{ type: "text", text: prompt, text_elements: [] }],
-        model: start.model,
-        effort: request.worker.effort
+        ...(request.worker.effort ? { effort: request.worker.effort } : {})
       })
     );
     turnId = turn.turn?.id;

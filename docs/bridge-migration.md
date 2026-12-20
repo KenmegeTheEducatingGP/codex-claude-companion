@@ -218,13 +218,28 @@ Routing resolves in this order: the config entry for the task family supplies
 the initial values; then the first extension whose `resolveRouting` answers
 overrides, field by field, the fields its answer names, and the other fields keep
 the config values; with neither a config entry nor an answer, the host decides
-and the bridge sends no model or effort. When live Codex model discovery is
-available, a routed effort that the model does not list in
-`supportedReasoningEfforts` is dropped, with an `effort-unsupported` warning,
-which a request keeps in `routing.warnings` (a receipt's routing has the same
-field). The
-model checked is the routed one, else the Codex default model, for a job whose
-worker family is the rule's own, else the request's, else `defaults.workerFamily`.
+and the bridge sends no model or effort.
+
+For a v2 Codex worker with an effort supplied, the launch path checks live
+`model/list` using the selected Codex binary and account before launch. It
+checks the selected model, or the account default if none was selected.
+For a listed model, an unsupported configured effort is dropped with an
+`effort-unsupported` receipt warning. An unsupported explicit `--effort` fails
+before launch. If the server lacks `model/list` or the model is absent from
+its visible catalog, the bridge preserves the selection for the host to
+validate. Discovery errors such as malformed replies and timeouts stop launch.
+Use `codex-claude bridge-doctor --models --json` to check the current host
+before choosing an effort such as `max`, `ultra` or `persistent`.
+See the [app-server documentation](https://learn.chatgpt.com/docs/app-server).
+
+The [OpenAI model guide](https://learn.chatgpt.com/docs/models) includes
+`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6-luna`. Select
+only a model available to your account. [Claude Code](https://code.claude.com/docs/en/model-config) supports
+rolling `opus`, `sonnet`, and `haiku` aliases, selectable with `--model` as
+shown in its [CLI reference](https://code.claude.com/docs/en/cli-reference).
+Use a full model ID when you need a fixed version. Omit the model to inherit
+the host selection. The legacy Spark shortcut remains for compatibility
+with older hosts. On current Codex installations, replace it with an available ID.
 
 ### Extensions
 

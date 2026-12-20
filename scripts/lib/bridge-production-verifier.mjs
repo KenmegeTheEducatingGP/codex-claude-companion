@@ -225,12 +225,7 @@ function codexVerifierPrompt({ request, result, integrity, repository }) {
   ].join("\n");
 }
 
-async function codexReview(codexBinary, { request, result, integrity, repository, attempt }, options = {}) {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-codex-verifier-"));
-  fs.chmodSync(temporary, 0o700);
-  const schemaFile = path.join(temporary, "schema.json");
-  const outputFile = path.join(temporary, "result.json");
-  const schema = {
+const REVIEW_SCHEMA = JSON.stringify({
     type: "object",
     additionalProperties: false,
     required: ["passed", "evidence", "findings"],
@@ -239,8 +234,14 @@ async function codexReview(codexBinary, { request, result, integrity, repository
       evidence: { type: "array", minItems: 1, items: { type: "string" } },
       findings: { type: "array", items: { type: "string" } }
     }
-  };
-  fs.writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
+});
+
+async function codexReview(codexBinary, { request, result, integrity, repository, attempt }, options = {}) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-codex-verifier-"));
+  fs.chmodSync(temporary, 0o700);
+  const schemaFile = path.join(temporary, "schema.json");
+  const outputFile = path.join(temporary, "result.json");
+  fs.writeFileSync(schemaFile, REVIEW_SCHEMA, { mode: 0o600 });
   const prompt = codexVerifierPrompt({ request, result, integrity, repository });
   const heartbeat = typeof options.onHeartbeat === "function"
     ? setInterval(() => {
@@ -309,14 +310,16 @@ async function claudeReview(binary, input, options) {
   const env = verifierEnvironment();
   if (request.origin?.family === "claude" && request.origin.accountHome) env.CLAUDE_CONFIG_DIR = request.origin.accountHome;
   const prompt = codexVerifierPrompt(input).replace("Claude implementation worker", "Codex implementation worker") + '\nReturn only JSON with boolean passed, nonempty string array evidence, and string array findings.';
-  const outcome = await (options.runProcess ?? runCommandCapture)(binary, ["-p", "--output-format", "json", ...profile.workerArgs, prompt], {
+  const outcome = await (options.runProcess ?? runCommandCapture)(binary, ["-p", "--output-format", "json", "--json-schema", REVIEW_SCHEMA, ...profile.workerArgs, prompt], {
     cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, env
   });
   if (outcome.error || outcome.status !== 0) return { passed: false, evidence: ["Claude verifier process failed"], findings: [processDiagnostics(outcome)] };
   try {
     const envelope = JSON.parse(outcome.stdout);
-    if (envelope.is_error === true || typeof envelope.result !== "string") throw new Error("invalid Claude response");
-    const report = JSON.parse(envelope.result);
+    if (envelope.is_error === true) throw new Error("invalid Claude response");
+    const report = Object.hasOwn(envelope, "structured_output")
+      ? envelope.structured_output
+      : JSON.parse(envelope.result);
     if (!report || Array.isArray(report) || typeof report !== "object" || typeof report.passed !== "boolean" || !Array.isArray(report.evidence) || !report.evidence.length || !report.evidence.every((item) => typeof item === "string" && item.trim()) || !Array.isArray(report.findings) || !report.findings.every((item) => typeof item === "string") || Object.keys(report).some((key) => !["passed", "evidence", "findings"].includes(key))) throw new Error("invalid verifier report");
     return report;
   } catch (error) {

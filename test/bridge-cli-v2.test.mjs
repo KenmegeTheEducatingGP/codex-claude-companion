@@ -28,6 +28,26 @@ fs.writeFileSync(
   })
 );
 
+test("doctor reports the host catalog on demand without starting a worker", async () => {
+  const models = [{ id: "from-vendor", model: "from-vendor", isDefault: true,
+    supportedReasoningEfforts: [{ reasoningEffort: "custom" }] }];
+  let payload;
+  await handleBridgeCommand("bridge-doctor", [
+    "--models", "--json", "--codex", process.execPath, "--claude", process.execPath,
+    "--state-dir", path.join(base, "doctor-state")
+  ], {
+    discoverCodexModels: async ({ codexBinary }) => {
+      assert.equal(codexBinary, fs.realpathSync(process.execPath));
+      return models;
+    },
+    write: text => { payload = JSON.parse(text); },
+    spawnDetached: () => assert.fail("doctor must not recover jobs")
+  });
+  assert.deepEqual(payload.codexModels, models);
+  assert.equal(payload.claudeVersion, process.version);
+  assert.equal(payload.codexVersion, process.version);
+});
+
 test("same-family flags and routes fail before creating a job", async () => {
   const state = path.join(base, "same-family");
   for (const args of [
@@ -59,6 +79,52 @@ test("routing keeps v1 by default and allows explicit flags to override config",
   assert.equal(r.model, "chosen");
   assert.equal(r.profile, "host");
   assert.equal(r.routing.source, "flag");
+});
+
+test("v2 checks the selected Codex account's efforts after routing and before state creation", async () => {
+  const account = fs.mkdtempSync(path.join(base, "worker-home-"));
+  const extension = path.join(base, "account.mjs");
+  fs.writeFileSync(extension, `export default { apiVersion: 1, name: "account",
+    selectAccount() { return { env: { CODEX_HOME: ${JSON.stringify(account)} }, label: "worker" }; }
+  };`);
+  const config = path.join(base, "worker-config.json");
+  fs.writeFileSync(config, JSON.stringify({
+    schemaVersion: 1, extensions: [extension],
+    routing: { coding: { family: "codex", model: "worker-model", effort: "unavailable" } }
+  }));
+  const args = [
+    "--config", config, "--task-family", "coding", "--origin-family", "claude",
+    "--thread-id", "00000000-0000-4000-8000-000000000001", "--verify-command", '["true"]',
+    "--prompt", "work", "--path", base, "--repo-root", base,
+    "--claude", process.execPath, "--tmux", process.execPath, "--codex", process.execPath, "--json"
+  ];
+  let count = 0;
+  let output;
+  const deps = {
+    discoverCodexModels: async ({ env, codexBinary }) => {
+      count++;
+      assert.equal(env.CODEX_HOME, account);
+      assert.equal(codexBinary, fs.realpathSync(process.execPath));
+      assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+      return [{ id: "worker-model", supportedReasoningEfforts: [{ reasoningEffort: "future-level" }] }];
+    },
+    write: text => { output = JSON.parse(text); },
+    spawnDetached: () => 4242
+  };
+  const stateRoot = path.join(base, "discovery-state");
+  const invoke = (root, ...extra) => handleBridgeCommand("delegate", [...args, "--state-dir", root, ...extra], deps);
+  await assert.rejects(invoke(stateRoot, "--effort", "unavailable"), /does not support.*unavailable/);
+  assert.equal(fs.existsSync(stateRoot), false);
+  await invoke(stateRoot);
+  const request = readBridgeRequest(output.jobId, { stateRoot });
+  assert.equal(request.worker.effort, null);
+  assert.deepEqual(request.routing.warnings, [{
+    code: "effort-unsupported", model: "worker-model", effort: "unavailable", supported: ["future-level"]
+  }]);
+  const explicitRoot = path.join(base, "explicit-effort");
+  await invoke(explicitRoot, "--effort", "future-level");
+  assert.equal(readBridgeRequest(output.jobId, { stateRoot: explicitRoot }).worker.effort, "future-level");
+  assert.equal(count, 3);
 });
 
 test("bad config and incompatible v1 flags fail before state creation", async () => {

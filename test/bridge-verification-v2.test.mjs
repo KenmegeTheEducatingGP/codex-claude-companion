@@ -184,6 +184,27 @@ for (const family of ["codex", "claude"]) {
   }
 }
 
+test("Claude verification requests a native schema and rejects invalid structured output", async () => {
+  const { input } = setup("codex", "claude");
+  input.request.task = { acceptance: ["test"] };
+  const valid = { passed: true, evidence: ["independent"], findings: [] };
+  let structured = valid;
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath, claudeBinary: process.execPath,
+    recordVerification: async () => {}, recordVerificationAttempts: async () => {},
+    runProcess: async (_bin, args) => {
+      const index = args.indexOf("--json-schema");
+      assert.ok(index >= 0);
+      assert.deepEqual(JSON.parse(args[index + 1]).required, ["passed", "evidence", "findings"]);
+      return { status: 0, stdout: JSON.stringify({ structured_output: structured, result: JSON.stringify(valid) }) };
+    }
+  });
+  const review = () => deps.runClaudeReview({ ...input, integrity: { passed: true }, repository: { passed: true } });
+  assert.equal((await review()).passed, true);
+  structured = { passed: true, evidence: [], findings: [] };
+  assert.equal((await review()).passed, false);
+});
+
 test("failed extension gate fails repository verification", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-gate-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

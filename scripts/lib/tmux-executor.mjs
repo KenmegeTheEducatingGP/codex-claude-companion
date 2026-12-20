@@ -23,7 +23,7 @@ function dispatchSessionId(request) {
   return request.execution.claudeSessionId ?? request.execution.workerSessionId ?? request.jobId;
 }
 
-function workerEnvironment(options, family) {
+export function workerEnvironment(options, family) {
   const extra = options.workerEnv ?? {};
   const allowed = family === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
   if (!extra || typeof extra !== "object" || Array.isArray(extra) ||

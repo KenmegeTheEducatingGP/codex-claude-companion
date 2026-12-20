@@ -5,11 +5,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { parseArgs } from "./args.mjs";
-import { resolveCliRouting, resolveWorkerEnvironment } from "./bridge-cli-routing.mjs";
+import { applyWorkerCapabilities, resolveCliRouting, resolveWorkerEnvironment } from "./bridge-cli-routing.mjs";
 import { describeBridgeExtensions, recordBridgeExtensions } from "./bridge-extensions.mjs";
 import { persistBridgeBrokerSpec } from "./bridge-broker.mjs";
 import { inspectBridgeRuntimeCompatibility } from "./bridge-runtime.mjs";
 import { buildBridgeRequest } from "./bridge-request.mjs";
+import { workerEnvironment } from "./tmux-executor.mjs";
+import { discoverCodexModels, parseClaudeCapabilities } from "./bridge-models.mjs";
 import * as bridgeState from "./bridge-state.mjs";
 import { claimBridgeInboxResult, describeBridgeResult } from "./bridge-delivery.mjs";
 import {
@@ -115,9 +117,9 @@ function gitMetadata(cwd) {
   };
 }
 
-function claudeVersion(binary, cwd) {
+function workerVersion(binary, cwd, family = "claude") {
   const result = runCommand(binary, ["--version"], { cwd, timeout: 10_000 });
-  if (result.error || result.status !== 0) throw new Error("Claude runtime version probe failed");
+  if (result.error || result.status !== 0) throw new Error(`${family === "codex" ? "Codex" : "Claude"} runtime version probe failed`);
   return String(result.stdout || result.stderr).trim().split(/\r?\n/)[0];
 }
 
@@ -163,6 +165,22 @@ function writeStdout(text) {
 function renderOutput(payload, json) {
   if (json) return `${JSON.stringify(payload, null, 2)}\n`;
   const lines = [`Bridge job: ${payload.jobId ?? "n/a"}`];
+  if (payload.claudeCapabilities) {
+    const { effortLevels, flags } = payload.claudeCapabilities;
+    lines.push(`Claude CLI efforts: ${effortLevels?.join(", ") ?? "not advertised"}`);
+    lines.push(`Claude CLI flags: ${flags.join(", ") || "not advertised"}`);
+  }
+  if (Array.isArray(payload.codexModels)) {
+    for (const model of payload.codexModels) {
+      const efforts = model.supportedReasoningEfforts.map((entry) => entry.reasoningEffort);
+      lines.push(`Codex ${model.id}${model.isDefault ? " (default)" : ""}: ${efforts.join(", ") || "host default"}`);
+    }
+  }
+  for (const warning of payload.warnings ?? []) {
+    if (warning.code === "effort-unsupported") {
+      lines.push(`Warning: ${warning.model} does not support ${warning.effort}. Using the host's effort.`);
+    }
+  }
   for (const [key, value] of Object.entries(payload)) {
     if (key === "jobId" || value == null || typeof value === "object") continue;
     lines.push(`${key}: ${redact(value)}`);
@@ -610,7 +628,7 @@ async function delegate(argv, deps) {
   const metadata = gitMetadata(repoRoot);
   const accept = options.accept == null ? ["Complete the requested task and report repository-native validation evidence."]
     : (Array.isArray(options.accept) ? options.accept : [options.accept]);
-  const request = buildBridgeRequest({
+  const proposed = buildBridgeRequest({
     agent: options.agent,
     agents: options["agents-json"],
     agentsFile: options["agents-file"],
@@ -632,7 +650,7 @@ async function delegate(argv, deps) {
     repoRoot,
     branch: metadata.branch,
     head: metadata.head,
-    resolvedRuntimeVersion: claudeVersion(routing.workerFamily === "codex" ? codexBinary : claudeBinary, cwd),
+    resolvedRuntimeVersion: workerVersion(routing.workerFamily === "codex" ? codexBinary : claudeBinary, cwd, routing.workerFamily),
     promptFile: "runtime/prompt.txt",
     acceptance: accept,
     pluginDirs: options["plugin-dir"],
@@ -640,7 +658,10 @@ async function delegate(argv, deps) {
     addDirs: options["add-dir"],
     settingSources: options["setting-sources"]
   });
-  const workerEnv = routing.version === 2 ? await resolveWorkerEnvironment(routing.extensions, request) : {};
+  const workerEnv = routing.version === 2 ? await resolveWorkerEnvironment(routing.extensions, proposed) : {};
+  const request = routing.version === 2 ? await applyWorkerCapabilities(proposed, {
+    codexBinary, workerEnv, explicitEffort: options.effort != null, discover: deps.discoverCodexModels
+  }) : proposed;
   const bridgeOptions = { ...stateOptions(options), ...(routing.version === 2 ? { extensions: describeBridgeExtensions(routing.extensions) } : {}) };
   // A result queued for this thread is claimed when the output below is
   // written; until then recovery leaves its job alone instead of restarting its
@@ -676,6 +697,7 @@ async function delegate(argv, deps) {
       schemaVersion: request.schemaVersion,
       jobId: request.jobId,
       status: "accepted",
+      ...(request.routing?.warnings?.length ? { warnings: request.routing.warnings } : {}),
       profile: request.execution.profile,
       containment: request.execution.profile === "host" ? "host settings" : request.execution.profile === "trusted-autonomous" ? "cooperative same-UID host trust; not a security sandbox" : request.schemaVersion === 2 && request.worker.family === "codex" ? "profile-enforced Codex permissions" : "profile-enforced Claude permissions",
       tmuxSession: request.execution.tmuxSession,
@@ -791,14 +813,16 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
   if (!BRIDGE_COMMANDS.has(command)) return false;
   if (command === "delegate") return delegate(argv, deps);
   const { options, positionals } = parse(argv, {
-    booleanOptions: ["json", "stderr", "broker", "exec", "wait", "follow", "all", "apply"],
-    valueOptions: ["thread-id", "origin-family", "state-dir", "timeout", "reason", "lines", "message", "poll-interval", "question-id", "older-than-days", "limit"]
+    booleanOptions: ["json", "stderr", "broker", "exec", "wait", "follow", "all", "apply",
+      ...(command === "bridge-doctor" ? ["models"] : [])],
+    valueOptions: ["thread-id", "origin-family", "state-dir", "timeout", "reason", "lines", "message", "poll-interval", "question-id", "older-than-days", "limit",
+      ...(command === "bridge-doctor" ? ["codex", "claude"] : [])]
   });
   const bridgeOptions = stateOptions(options);
   let originCaller = false;
   let callerThreadId = null;
 
-  if (command !== "recover" && command !== "gc") {
+  if (command !== "recover" && command !== "gc" && command !== "bridge-doctor") {
     const targetJobId = JOB_PATTERN.test(positionals[0] ?? "") ? positionals[0] : null;
     let targetOrigin = null;
     if (targetJobId) {
@@ -828,8 +852,8 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     let claude = null;
     let codex = null;
     try { tmux = resolveExecutable("tmux"); } catch {}
-    try { claude = resolveExecutable("claude"); } catch {}
-    try { codex = resolveExecutable("codex"); } catch {}
+    try { claude = resolveExecutable(options.claude ?? "claude"); } catch {}
+    try { codex = resolveExecutable(options.codex ?? "codex"); } catch {}
     const compatibility = inspectBridgeRuntimeCompatibility({ stateOptions: bridgeOptions, codexBinary: codex ?? undefined });
     const payload = {
       schemaVersion: 1,
@@ -844,6 +868,20 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
       sandboxAutonomousAvailable: false,
       monitoring: "detached broker with durable heartbeats, leases, and explicit recovery"
     };
+    if (options.models) {
+      const cwd = process.cwd();
+      payload.claudeVersion = claude ? workerVersion(claude, cwd, "claude") : null;
+      payload.codexVersion = codex ? workerVersion(codex, cwd, "codex") : null;
+      if (claude) {
+        const help = runCommand(claude, ["--help"], { cwd, timeout: 10_000 });
+        payload.claudeCapabilities = !help.error && help.status === 0 ? parseClaudeCapabilities(help.stdout) : null;
+      }
+      const discover = deps.discoverCodexModels ?? discoverCodexModels;
+      payload.codexModels = codex
+        ? await discover({ codexBinary: codex, cwd, env: workerEnvironment({}, "codex") })
+        : null;
+      payload.codexModelDiscovery = payload.codexModels === null ? "unavailable" : "available";
+    }
     await output(payload, options.json, deps.write);
     return payload.ready ? 0 : 2;
   }

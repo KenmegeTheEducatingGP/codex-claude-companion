@@ -65,6 +65,12 @@ discovery recovery.
 
 V1 remains the default without v2 options or configuration. Existing v1 jobs keep their original schema during recovery. V2 selects an origin and the opposite worker family, with explicit CLI choices taking precedence over routing configuration. `host` leaves permission settings to the host. Configuration or extension errors, inconsistent family choices and denied models are errors, not silent fallbacks. Recovery checks recorded configuration and extension decisions again; an ambiguous worker crash must not start a second turn automatically.
 
+A v2 Codex worker with an effort supplied checks the selected binary and
+account's live `model/list` before launch. Unsupported configured effort is
+omitted with a receipt warning; unsupported explicit `--effort` fails before
+launch. No substitution is made. `max`, `ultra`, and `persistent` depend on
+the live model and account list. See [migration](bridge-migration.md#the-config-file).
+
 For example, from a Codex origin (replace paths and IDs with those of the active session):
 
 ```sh

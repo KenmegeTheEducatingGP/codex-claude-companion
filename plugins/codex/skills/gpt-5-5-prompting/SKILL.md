@@ -1,12 +1,12 @@
 ---
 name: gpt-5-5-prompting
-description: Internal guidance for composing Codex and GPT-5.5 prompts for coding, review, diagnosis, and research tasks inside the Codex Claude Code plugin
+description: Internal guidance for composing Codex prompts for coding, review, diagnosis, and research tasks inside the Codex Claude Code plugin
 user-invocable: false
 ---
 
-# GPT-5.5 Prompting
+# Codex prompting
 
-Use this skill when `codex:codex-rescue` needs to ask Codex or another GPT-5.5-based workflow for help.
+Use this skill when `codex:codex-rescue` needs to ask Codex for help. The historical skill name is retained for compatibility. It does not select a model.
 
 Prompt Codex like an operator, not a collaborator. Keep prompts compact and block-structured with XML tags. State the task, the output contract, the follow-through defaults, and the small set of extra constraints that matter.
 

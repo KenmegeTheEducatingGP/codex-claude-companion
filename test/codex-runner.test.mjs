@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { runCodexWorker } from "../scripts/lib/codex-runner.mjs";
 
-for (const mode of ["success", "mismatch", "timeout", "cancel"])
+for (const mode of ["success", "mismatch", "timeout", "cancel", "granular", "effort"])
   test(`Codex runner ${mode}`, async (t) => {
     const failure = mode === "mismatch";
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-runner-"));
@@ -50,6 +50,14 @@ for (const mode of ["success", "mismatch", "timeout", "cancel"])
       task: { promptFile: "prompt.md", acceptance: ["passes"], family: null, continuesJobId: null },
       routing: { source: "host", reason: "fixture" }
     };
+    if (mode === "granular" || mode === "effort") {
+      request.execution.profile = "host";
+      request.execution.effectiveWorkerParams = {};
+      if (mode === "effort") {
+        request.worker.effort = "max";
+        request.routing.source = "flag";
+      }
+    }
     const write = (name, value) => fs.writeFileSync(file(name), value, { mode: 0o600 });
     write("request", JSON.stringify(request));
     write("prompt", "do work");
@@ -62,6 +70,25 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.pa
 `,
       { mode: 0o700 }
     );
+    if (mode === "granular" || mode === "effort") {
+      fs.writeFileSync(file("codex"), `#!${process.execPath}
+const send = value => console.log(JSON.stringify(value));
+require("node:readline").createInterface({ input: process.stdin }).on("line", line => {
+  const { method, params, id } = JSON.parse(line);
+  if (method === "initialize") send({ id, result: {} });
+  if (method === "thread/start") send({ id, result: {
+    thread: { id: "thread-1" }, model: "host", reasoningEffort: "low", sandbox: { type: "readOnly" },
+    approvalPolicy: { granular: { mcp_elicitations: true, rules: false, sandbox_approval: false } }
+  } });
+  if (method === "turn/start") {
+    require("node:fs").writeFileSync(process.env.HOME + "/turn", JSON.stringify(params));
+    send({ id, result: { turn: { id: "turn-1" } } });
+    send({ method: "item/completed", params: { threadId: "thread-1", turnId: "turn-1",
+      item: { type: "agentMessage", text: "BRIDGE_REPORT correct" } } });
+    send({ method: "turn/completed", params: { threadId: "thread-1", turn: { id: "turn-1", status: "completed" } } });
+  }
+});`);
+    }
     if (mode === "timeout") {
       // Record the PID before any JS startup delay. exec keeps that PID
       // and leaves initialize unanswered beyond the one-second deadline.
@@ -103,6 +130,13 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.pa
       return;
     }
     assert.equal(result.code, failure ? 1 : 0);
+    if (mode === "granular" || mode === "effort") {
+      const turn = JSON.parse(fs.readFileSync(file("turn")));
+      assert.equal(Object.hasOwn(turn, "model"), false);
+      assert.equal(turn.effort, mode === "effort" ? "max" : undefined);
+      assert.equal(result.effective.effort, mode === "effort" ? "max" : "low");
+      assert.equal(result.effective.approvalPolicy, "granular");
+    }
     assert.equal(JSON.parse(fs.readFileSync(file("identity"))).workerSessionId, "thread-1");
     if (failure) {
       assert.match(result.error, /profile mismatch/);

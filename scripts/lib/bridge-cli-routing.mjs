@@ -1,4 +1,7 @@
-import { loadBridgeConfig, resolveRouting } from "./bridge-config.mjs";
+import { checkCodexEffort, loadBridgeConfig, resolveRouting } from "./bridge-config.mjs";
+import { toInternalRequest } from "./bridge-compat.mjs";
+import { workerEnvironment } from "./tmux-executor.mjs";
+import { discoverCodexModels } from "./bridge-models.mjs";
 import { loadBridgeExtensions, checkResolvedModel, selectExtensionAccount } from "./bridge-extensions.mjs";
 
 // Resolve all external configuration before a job directory is created.
@@ -68,4 +71,30 @@ export async function resolveWorkerEnvironment(extensions, request) {
     throw new Error(`Account selection for ${family} may only set ${allowedKey}`);
   }
   return env;
+}
+
+// Resolve the account first. A different account can expose a different model
+// catalog. Recovery must replay the saved routing decision, not reselect it.
+export async function applyWorkerCapabilities(request, { codexBinary, workerEnv, explicitEffort, discover }) {
+  if (request.worker.family !== "codex" || request.worker.effort === null) return request;
+  const listModels = discover ?? discoverCodexModels;
+  const models = await listModels({
+    codexBinary,
+    cwd: request.execution.canonicalWorkspacePath,
+    env: workerEnvironment({ workerEnv }, "codex")
+  });
+  const { model, effort } = request.worker;
+  const checked = checkCodexEffort({ model, effort, warnings: [] }, "codex", { codex: { models } });
+  if (!checked.warnings.length) return request;
+  const warning = checked.warnings[0];
+  if (explicitEffort) {
+    throw new Error(
+      `Codex model ${warning.model} does not support effort "${effort}". Supported: ${warning.supported.join(", ") || "host default only"}.`
+    );
+  }
+  return toInternalRequest({
+    ...request,
+    worker: { ...request.worker, effort: checked.effort },
+    routing: { ...request.routing, warnings: [...(request.routing.warnings ?? []), warning] }
+  });
 }

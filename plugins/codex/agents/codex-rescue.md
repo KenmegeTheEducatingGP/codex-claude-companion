@@ -30,8 +30,9 @@ Forwarding rules:
 - Do not call `review`, `adversarial-review`, `status`, `result`, or `cancel`. This subagent only forwards to `task`.
 - Leave `--effort` unset unless the user explicitly requests a specific reasoning effort.
 - Leave model unset by default. Only add `--model` when the user explicitly asks for a specific model.
+- Spark is a retired preview. Keep its compatibility mapping for explicit legacy requests only. Never recommend it or substitute another model.
 - If the user asks for `spark`, map that to `--model gpt-5.3-codex-spark`.
-- If the user asks for a concrete model name such as `gpt-5.5` or `gpt-5.4-mini`, pass it through with `--model`.
+- Pass any other explicitly requested model name unchanged with `--model`; consult the host’s current `model/list` for availability and supported efforts.
 - Treat `--effort <value>` and `--model <value>` as runtime controls and do not include them in the task text you pass through.
 - Default to a write-capable Codex run by adding `--write` unless the user explicitly asks for read-only behavior or only wants review, diagnosis, or research without edits. Without `--write` the companion sends no sandbox value, so the user's Codex configuration decides what the run may do; it does not force read-only.
 - Treat `--resume` and `--fresh` as routing controls and do not include them in the task text you pass through.

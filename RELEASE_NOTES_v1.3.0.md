@@ -13,3 +13,8 @@ The published 1.2.0 release remains the historical baseline. This draft is not e
 Use `codex-claude delegate --schema-version 2` with `--origin-family` and `--worker-family`, a session `--thread-id`, `--profile host`, a JSON argv `--verify-command`, and `--prompt`. `--wait` returns through the live origin; `--live-origin` enables live delivery without waiting. Claude origins can omit `--thread-id` when `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` supplies the session UUID. Optional `--config` selects routing and extensions; invalid configuration or extension failures stop the request. See the README for both command examples.
 
 V1 jobs recover in their original schema. V2 recovery checks recorded choices, and receipts record worker and verification evidence. Repository checks and opposite-family verification must succeed for successful completion.
+
+V2 Codex workers validate supplied effort against the selected binary and
+account's live model list before launch. Unsupported configured effort is
+dropped with a receipt warning; unsupported explicit `--effort` fails before
+launch. No model or effort is substituted. See the [migration guide](docs/bridge-migration.md#the-config-file).

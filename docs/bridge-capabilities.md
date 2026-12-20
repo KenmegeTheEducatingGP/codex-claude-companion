@@ -7,6 +7,20 @@ This document describes the Codex-Claude Bridge contract shipped in
 dist-tag `latest`. The earlier stable `codex-plugin-cc@1.1.1` package does not contain
 this work.
 
+For unreleased v2, `host` leaves model, effort and permissions to the host
+unless routing or the caller supplies them. Legacy v1 `standard` and review
+command defaults below are separate policies. See [v2 effort validation](bridge-migration.md#the-config-file).
+
+Run `codex-claude bridge-doctor --models --json` to inspect the current
+installation without starting a turn. `codexModels` comes from the signed-in
+app-server. `claudeCapabilities` reports the flags and effort syntax shown by
+Claude Code's help. It cannot confirm plan access to a particular model.
+
+The Claude verifier requests [structured output](https://code.claude.com/docs/en/headless)
+and validates the report before accepting a verdict. Repository checks finish
+before the bridge snapshots the verifier's input. Creating a test report during
+those checks no longer counts as a verifier edit.
+
 ## Capability matrix
 
 | Capability | Direct `claude` CLI | Legacy workspace/review lanes | Durable bridge |

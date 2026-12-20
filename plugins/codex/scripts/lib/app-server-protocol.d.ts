@@ -6,6 +6,10 @@ import type {
   ServerNotification
 } from "../../.generated/app-server-types/index.js";
 import type {
+  ModelListParams,
+  ModelListResponse,
+  TurnSteerParams,
+  TurnSteerResponse,
   ReviewStartParams,
   ReviewStartResponse,
   ReviewTarget,
@@ -47,6 +51,8 @@ export type ThreadResumeParams = Omit<RawThreadResumeParams, "persistExtendedHis
 
 export interface CodexAppServerClientOptions {
   env?: NodeJS.ProcessEnv;
+  codexBinary?: string;
+  signal?: AbortSignal;
   clientInfo?: ClientInfo;
   capabilities?: InitializeCapabilities;
   brokerEndpoint?: string;
@@ -56,6 +62,8 @@ export interface CodexAppServerClientOptions {
 
 export interface AppServerMethodMap {
   initialize: { params: InitializeParams; result: InitializeResponse };
+  "model/list": { params: ModelListParams; result: ModelListResponse };
+  "turn/steer": { params: TurnSteerParams; result: TurnSteerResponse };
   "thread/start": { params: ThreadStartParams; result: ThreadStartResponse };
   "thread/resume": { params: ThreadResumeParams; result: ThreadResumeResponse };
   "thread/name/set": { params: ThreadSetNameParams; result: ThreadSetNameResponse };
