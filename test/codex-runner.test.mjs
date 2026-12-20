@@ -62,6 +62,11 @@ readline.createInterface({input:process.stdin}).on('line',line=>{const m=JSON.pa
 `,
       { mode: 0o700 }
     );
+    if (mode === "timeout") {
+      // Record the PID before any JS startup delay. exec keeps that PID
+      // and leaves initialize unanswered beyond the one-second deadline.
+      fs.writeFileSync(file("codex"), '#!/bin/sh\necho "$$" > "$HOME/pid"\nexec /bin/sleep 60\n');
+    }
     const spec = {
       workerCapabilityToken: "a".repeat(43),
       requestFile: file("request"),

@@ -21,9 +21,9 @@ const report =
   });
 const review = JSON.stringify({ passed: true, evidence: ["independent fixture review"], findings: [] });
 
-for (const origin of ["codex", "claude"]) {
+for (const [origin, wait] of [["codex", true], ["claude", true], ["claude", false]]) {
   test(
-    `detached v2 ${origin} origin delivers verified result`,
+    `detached v2 ${origin} origin delivers verified result via ${wait ? "waiter" : "inbox"}`,
     { skip: !tmux ? "tmux is not installed" : false, timeout: 90000 },
     async (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
@@ -102,7 +102,7 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         "--profile",
         "host",
         "--live-origin",
-        "--wait",
+        ...(wait ? ["--wait"] : []),
         "--json",
         "--config",
         config,
@@ -156,9 +156,11 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
       const job = path.join(state, "jobs", jobId);
       // The waiter acknowledges before the detached broker's final read.
       // Leave its files intact until it has observed the acknowledgement.
-      const { brokerPid } = JSON.parse(fs.readFileSync(path.join(job, "broker-heartbeat.json")));
+      const brokerPid = wait
+        ? JSON.parse(fs.readFileSync(path.join(job, "broker-heartbeat.json"))).brokerPid
+        : JSON.parse(result.stdout).brokerPid;
       assert.ok(Number.isInteger(brokerPid) && brokerPid > 0);
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 30000;
       while (true) {
         try {
           process.kill(brokerPid, 0);
@@ -170,6 +172,25 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         await delay(50);
       }
       const terminal = JSON.parse(fs.readFileSync(path.join(job, "result.json")));
+      if (!wait) {
+        const readReceipt = () => JSON.parse(fs.readFileSync(path.join(job, "receipt.json")));
+        assert.equal(readReceipt().delivery.state, "queued");
+        const status = (id) => {
+          const observed = run(process.execPath, [cli, "status", jobId, "--state-dir", state, "--json"], {
+            cwd: repo, env: { ...env, CLAUDE_SESSION_ID: id }, timeout: 10000
+          });
+          assert.equal(observed.status, 0, observed.stderr);
+          return JSON.parse(observed.stdout);
+        };
+        status("22222222-2222-4222-8222-222222222222");
+        assert.equal(readReceipt().delivery.state, "queued");
+        const id = "11111111-1111-4111-8111-111111111111";
+        assert.equal(status(id).result.summary, "fixture completed");
+        const first = readReceipt().delivery;
+        assert.equal(first.state, "acknowledged");
+        status(id);
+        assert.deepEqual(readReceipt().delivery, first);
+      }
       const receipt = JSON.parse(fs.readFileSync(path.join(job, "receipt.json")));
       const request = JSON.parse(fs.readFileSync(path.join(job, "request.json")));
       assert.equal(request.schemaVersion, 2);

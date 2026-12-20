@@ -358,7 +358,22 @@ export function createProductionBridgeVerificationDependencies(options) {
     runRepositoryChecks: async (input) => {
       const repository = runProductionRepositoryChecks(input, { verificationCommands: options.verificationCommands ?? [] });
       if (input.request.schemaVersion !== 2) return repository;
-      const gates = await collectExtensionGates(options.extensions ?? [], { request: input.request, result: input.result, workspace: input.request.execution.canonicalWorkspacePath });
+      let gates;
+      try {
+        gates = await collectExtensionGates(options.extensions ?? [], {
+          request: input.request,
+          result: input.result,
+          workspace: input.request.execution.canonicalWorkspacePath
+        });
+      } catch (error) {
+        if (error.reason !== "extension-gate-invalid") throw error;
+        // Persist the failed check so the broker cannot re-run every command
+        // on each heartbeat. Extension diagnostics may contain private data.
+        repository.passed = false;
+        repository.evidence.push(`extension:${error.extension}:${error.reason}`);
+        repository.findings.push(`Extension ${error.extension} could not supply its required checks.`);
+        return repository;
+      }
       for (const gate of gates) {
         const outcome = run(gate.argv[0], gate.argv.slice(1), { cwd: gate.cwd, timeout: gate.timeoutSeconds * 1000, env: verifierEnvironment() });
         repository.evidence.push(`extension:${gate.extension}:${gate.name} exit=${outcome.status ?? "error"}`);

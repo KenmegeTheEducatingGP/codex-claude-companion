@@ -28,6 +28,9 @@ export async function resolveCliRouting(options, env = process.env) {
     route.family ??
     loaded.config.defaults.workerFamily ??
     (originFamily === "claude" ? "codex" : "claude");
+  if (workerFamily === originFamily) {
+    throw new Error("Bridge origin and worker must belong to different families");
+  }
   const model = options.model ?? route.model;
   const effort = options.effort ?? route.effort;
   const check = await checkResolvedModel(extensions, { family: workerFamily, model, phase: "request" });

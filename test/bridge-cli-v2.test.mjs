@@ -28,6 +28,20 @@ fs.writeFileSync(
   })
 );
 
+test("same-family flags and routes fail before creating a job", async () => {
+  const state = path.join(base, "same-family");
+  for (const args of [
+    ["--origin-family", "codex", "--worker-family", "codex"],
+    ["--origin-family", "claude", "--config", configPath, "--task-family", "coding"]
+  ]) {
+    await assert.rejects(
+      handleBridgeCommand("delegate", [...args, "--state-dir", state, "--prompt", "work"]),
+      /different families/
+    );
+    assert.equal(fs.existsSync(state), false);
+  }
+});
+
 test("routing keeps v1 by default and allows explicit flags to override config", async () => {
   assert.equal((await resolveCliRouting({}, emptyEnv)).version, 1);
   const r = await resolveCliRouting(

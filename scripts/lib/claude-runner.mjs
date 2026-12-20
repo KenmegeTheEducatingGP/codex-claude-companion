@@ -438,9 +438,10 @@ export async function runClaudeWorker(spec) {
       const authorizedEvents = readBridgeEvents(request.jobId, {
         stateRoot: path.dirname(path.dirname(jobDir))
       });
-      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents);
+      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents, request.origin.family ?? "codex");
       for (const message of listPendingBridgeInput(jobDir, request.jobId, {
         authorizedEvents,
+        originFamily: request.origin.family ?? "codex",
         claudeSessionId: (request.execution.claudeSessionId ?? request.execution.workerSessionId)
       })) {
         if (submitted.has(message.messageId)) continue;

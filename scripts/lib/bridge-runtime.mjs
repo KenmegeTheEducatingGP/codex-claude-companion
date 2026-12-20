@@ -547,6 +547,7 @@ export function createBridgeRuntime(options = {}) {
       if (!options.internalRepair) {
         await (options.inboxDrainFn ?? drainBridgeInbox)({
           origin: immutableRequest.origin,
+          liveOrigin: options.liveOrigin,
           stateOperations: coordination,
           waiter: input.waiter ?? options.waiter,
           originAdapter: input.originAdapter ?? options.originAdapter

@@ -673,6 +673,11 @@ function writeDelivery(jobId, value, options = {}) {
   if (bytes > BRIDGE_DELIVERY_QUOTAS.maxInboxItemBytes) throw new Error("Bridge delivery/inbox item exceeds quota");
   writeJsonAtomic(deliveryPath(jobId, options), redacted);
   if (process.platform !== "win32") fs.chmodSync(deliveryPath(jobId, options), 0o600);
+  // The broker may exit as soon as an origin is busy. Project the v2
+  // receipt while the same job lock is held, even without a later reader.
+  if (redacted.origin.family && ["inbox", "acknowledged", "failed"].includes(redacted.state)) {
+    projectReceipt(jobId, options);
+  }
   return structuredClone(redacted);
 }
 

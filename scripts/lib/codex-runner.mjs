@@ -249,10 +249,10 @@ async function runCodexWorkerInner(spec) {
       const authorizedEvents = readBridgeEvents(request.jobId, {
         stateRoot: path.dirname(path.dirname(jobDir))
       });
-      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents, "claude");
+      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents, request.origin.family);
       for (const message of listPendingBridgeInput(jobDir, request.jobId, {
         authorizedEvents,
-        originFamily: "claude",
+        originFamily: request.origin.family,
         workerSessionId: threadId
       })) {
         if (attempted.has(message.messageId)) continue;

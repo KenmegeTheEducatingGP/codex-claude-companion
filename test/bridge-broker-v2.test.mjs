@@ -121,10 +121,12 @@ test("v2 durable running dispatch survives runtime restart without relaunch", as
         return { classification: "live" };
       }
     };
+    const liveDrains = [];
     const options = {
       stateOptions,
       executorApi,
-      inboxDrainFn: async () => {},
+      liveOrigin: true,
+      inboxDrainFn: async (input) => { liveDrains.push(input.liveOrigin); },
       verificationDependencies: {
         captureWorkspace: async () => ({ entries: [] }),
         runRepositoryChecks: async () => ({}),
@@ -146,6 +148,7 @@ test("v2 durable running dispatch survives runtime restart without relaunch", as
     });
     assert.equal(recovered.action, "monitoring");
     assert.equal(launches, 1);
+    assert.deepEqual(liveDrains, [true, true]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

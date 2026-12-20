@@ -187,3 +187,22 @@ test("failed extension gate fails repository verification", async (t) => {
   assert.equal(result.passed, false);
   assert.ok(result.evidence.some((line) => line.includes("extension:fake:fail exit=3")));
 });
+
+test("a throwing extension is a durable failure, not a retry of the repository checks", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-gate-error-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir]);
+  const { input } = setup("claude", "codex");
+  input.request.execution.canonicalWorkspacePath = dir;
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath,
+    recordVerification: async () => {},
+    recordVerificationAttempts: async () => {},
+    verificationCommands: [[process.execPath, "-e", "void 0"]],
+    extensions: [{ name: "broken", hooks: { gates() { throw new Error("private diagnostic"); } } }]
+  });
+  const checks = await deps.runRepositoryChecks(input);
+  assert.equal(checks.passed, false);
+  assert.ok(checks.evidence.includes("extension:broken:extension-gate-invalid"));
+  assert.doesNotMatch(JSON.stringify(checks), /private diagnostic/);
+});
