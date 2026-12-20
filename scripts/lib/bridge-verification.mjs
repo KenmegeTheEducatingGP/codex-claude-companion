@@ -47,13 +47,14 @@ function snapshotEntries(snapshot, label) {
     }
     entries.set(entry.path, {
       fingerprint: entry.fingerprint ?? null,
+      mode: entry.mode,
       dirty: Boolean(entry.dirty)
     });
   }
   return entries;
 }
 
-export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles = [] }) {
+export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles = [], compareModes = true }) {
   const baseline = snapshotEntries(before, "Before");
   const current = snapshotEntries(after, "After");
   const reported = new Set(reportedFiles);
@@ -61,7 +62,8 @@ export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles =
   const changedPaths = [...allPaths].filter((filePath) => {
     const earlier = baseline.get(filePath);
     const later = current.get(filePath);
-    return !earlier || !later || earlier.fingerprint !== later.fingerprint;
+    return !earlier || !later || earlier.fingerprint !== later.fingerprint ||
+      (compareModes && earlier.mode !== later.mode);
   }).sort();
   const preexistingDirty = [...baseline.entries()]
     .filter(([, entry]) => entry.dirty)
@@ -208,7 +210,8 @@ export async function runBridgeVerification(input, dependencies = {}) {
     const workerIntegrity = analyzeBridgeWorkspaceIntegrity({
       before: input.beforeWorkspace,
       after: afterWorkspace,
-      reportedFiles: result.filesChanged
+      reportedFiles: result.filesChanged,
+      compareModes: v2
     });
     await reportProgress(dependencies, "repository-checks", attempt);
     // Replaying checks after a review started could erase reviewer edits or

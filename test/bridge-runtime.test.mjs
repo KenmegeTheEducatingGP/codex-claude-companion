@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import { captureGitWorkspace, runProductionRepositoryChecks } from "../scripts/lib/bridge-production-verifier.mjs";
 import { createBridgeCoordinationOperations } from "../scripts/lib/bridge-messaging.mjs";
 
 import {
@@ -17,13 +19,13 @@ import {
 
 const JOB_ID = "ccb_01J00000000000000000000000";
 
-function verificationReplay(t, dependencies, beforeWorkspace = { entries: [] }) {
+function verificationReplay(t, dependencies, beforeWorkspace = { entries: [] }, workspace) {
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-check-crash-"));
   t.after(() => fs.rmSync(jobDir, { recursive: true, force: true }));
   const request = {
     schemaVersion: 2, jobId: JOB_ID, origin: { family: "claude" },
     worker: { family: "codex" }, verification: { family: "claude", profile: "host" },
-    execution: { canonicalWorkspacePath: jobDir }
+    execution: { canonicalWorkspacePath: workspace ?? jobDir }
   };
   let evidence;
   const run = () => createBridgeRuntime({
@@ -108,6 +110,60 @@ for (const mutate of [false, true]) {
     assert.equal(reviews, mutate ? 1 : 2);
     assert.equal(replay.evidence.verification.integrity.mutated, mutate);
     assert.deepEqual(replay.evidence.attempts[0].verifierIntegrity.changedPaths, mutate ? ["other.js"] : []);
+  });
+}
+
+for (const scenario of ["unchanged", "execute bit removed", "legacy snapshot"]) {
+  test(`interrupted v2 verification of a tracked executable: ${scenario}`, {
+    skip: process.platform === "win32" && "POSIX execute permissions"
+  }, async t => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-mode-"));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    const script = path.join(workspace, "check.sh");
+    fs.writeFileSync(script, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const args of [["init", "-q"], ["add", "check.sh"]]) {
+      const git = spawnSync("git", args, { cwd: workspace, encoding: "utf8" });
+      assert.equal(git.status, 0, git.stderr);
+    }
+    const baseline = captureGitWorkspace(workspace);
+    fs.writeFileSync(path.join(workspace, "module.js"), "worker");
+    let checks = 0;
+    let reviews = 0;
+    const replay = verificationReplay(t, {
+      captureWorkspace: captureGitWorkspace,
+      runRepositoryChecks(input) {
+        checks++;
+        const result = runProductionRepositoryChecks(input, { verificationCommands: [["./check.sh"]] });
+        assert.equal(result.passed, true);
+        return result;
+      },
+      async runClaudeReview() {
+        if (++reviews === 1) throw new Error("review interrupted");
+        return { passed: true, evidence: ["reviewed"] };
+      }
+    }, baseline, workspace);
+    await assert.rejects(replay.run(), /review interrupted/);
+    if (scenario === "execute bit removed") {
+      fs.chmodSync(script, 0o644);
+      assert.equal(spawnSync(script).error?.code, "EACCES");
+      assert.equal(fs.readFileSync(script, "utf8"), "#!/bin/sh\nexit 0\n");
+    } else if (scenario === "legacy snapshot") {
+      const file = path.join(replay.jobDir, "runtime", "verification-review-0.json");
+      const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+      saved.schemaVersion = 1;
+      for (const entry of saved.snapshot.entries) delete entry.mode;
+      fs.writeFileSync(file, JSON.stringify(saved));
+    }
+    const outcome = await replay.run();
+    assert.equal(outcome.classification, scenario === "unchanged" ? "passed" : "failed");
+    assert.equal(checks, 1);
+    assert.equal(reviews, scenario === "unchanged" ? 2 : 1);
+    if (scenario === "execute bit removed") {
+      assert.deepEqual(replay.evidence.attempts[0].verifierIntegrity.changedPaths, ["check.sh"]);
+    } else if (scenario === "legacy snapshot") {
+      assert.equal(outcome.verification.integrity, null);
+      assert.match(outcome.verification.evidence.join(" "), /file modes/);
+    }
   });
 }
 

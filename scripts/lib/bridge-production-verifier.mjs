@@ -99,13 +99,13 @@ function git(workspace, args) {
   return outcome.stdout;
 }
 
-function fingerprint(workspace, relative) {
+function fileIdentity(workspace, relative) {
   const file = path.join(workspace, relative);
   try {
-    return crypto.createHash("sha256").update(`symlink:${fs.readlinkSync(file)}`).digest("hex");
+    return { fingerprint: crypto.createHash("sha256").update(`symlink:${fs.readlinkSync(file)}`).digest("hex") };
   } catch (error) {
     if (error?.code === "ENOENT") {
-      return crypto.createHash("sha256").update("missing").digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update("missing").digest("hex") };
     }
     if (error?.code !== "EINVAL" && error?.code !== "UNKNOWN") throw error;
   }
@@ -114,27 +114,29 @@ function fingerprint(workspace, relative) {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   } catch (error) {
     if (error?.code === "ENOENT") {
-      return crypto.createHash("sha256").update("missing").digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update("missing").digest("hex") };
     }
     if (error?.code === "EISDIR" || (process.platform === "win32" && error?.code === "EPERM")) {
       const stat = fs.lstatSync(file);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw error;
-      return crypto.createHash("sha256").update(`other:${stat.mode}:${stat.size}`).digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update(`other:${stat.mode}:${stat.size}`).digest("hex") };
     }
     throw error;
   }
   try {
     const before = fs.fstatSync(fd);
     if (!before.isFile()) {
-      return crypto.createHash("sha256").update(`other:${before.mode}:${before.size}`).digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update(`other:${before.mode}:${before.size}`).digest("hex") };
     }
     const contents = fs.readFileSync(fd);
     const after = fs.fstatSync(fd);
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mode !== after.mode ||
         before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
       throw new Error(`workspace file changed while fingerprinting: ${relative}`);
     }
-    return crypto.createHash("sha256").update(contents).digest("hex");
+    // Keep the existing digest for old baselines. Read permissions from
+    // the same open file as the contents, never a second path lookup.
+    return { fingerprint: crypto.createHash("sha256").update(contents).digest("hex"), mode: before.mode & 0o7777 };
   } finally {
     fs.closeSync(fd);
   }
@@ -156,7 +158,7 @@ export function captureGitWorkspace(workspace) {
   return {
     entries: files.map((relative) => ({
       path: relative,
-      fingerprint: fingerprint(root, relative),
+      ...fileIdentity(root, relative),
       dirty: dirty.has(relative)
     }))
   };

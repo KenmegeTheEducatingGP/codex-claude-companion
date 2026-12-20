@@ -374,17 +374,23 @@ async function checkpointWorkspace(jobDir, jobId, attempt, phase, capture) {
   // Keep exact paths and fingerprints private, like verification-before.json.
   // A retry must never promote files produced by the checks to worker edits.
   const recovered = fs.existsSync(file);
+  // Only the review checkpoint authorizes reuse of a repository check.
+  // Format 1 could not prove that an executable remained runnable.
+  const schemaVersion = phase === "review" ? 2 : 1;
   let saved;
   if (recovered) {
     saved = readCheckpoint(file, `${phase} workspace checkpoint`);
+    if (phase === "review" && saved?.schemaVersion === 1) {
+      throw new IncompleteCheckpointError("review checkpoint lacks file modes");
+    }
   } else {
     const { snapshot, repository } = await capture();
     saved = writePrivateImmutableJson(file, {
-      schemaVersion: 1, jobId, attempt, phase, snapshot,
+      schemaVersion, jobId, attempt, phase, snapshot,
       ...(phase === "review" ? { repository: bridgeState.redactBridgeValue(repository) } : {})
     }, 0);
   }
-  if (saved?.schemaVersion !== 1 || saved.jobId !== jobId || saved.attempt !== attempt ||
+  if (saved?.schemaVersion !== schemaVersion || saved.jobId !== jobId || saved.attempt !== attempt ||
       (saved.phase ?? "worker") !== phase || !Array.isArray(saved.snapshot?.entries)) {
     throw new Error(`${phase} workspace checkpoint is invalid`);
   }

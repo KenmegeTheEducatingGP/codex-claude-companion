@@ -51,6 +51,16 @@ function dependencies(overrides = {}) {
   };
 }
 
+test("v1 verification still accepts a content-only baseline after upgrading", async () => {
+  const deps = dependencies();
+  const current = await deps.captureWorkspace();
+  for (const entry of current.entries) entry.mode = 0o644;
+  deps.captureWorkspace = async () => current;
+  const outcome = await runBridgeVerification(fixture(), deps);
+  assert.equal(outcome.verification.state, "passed");
+  assert.deepEqual(outcome.attempts[0].integrity.changedPaths, ["src/a.mjs"]);
+});
+
 test("workspace integrity surfaces dirty overlap and result drift", () => {
   const report = analyzeBridgeWorkspaceIntegrity({
     before: { entries: [
