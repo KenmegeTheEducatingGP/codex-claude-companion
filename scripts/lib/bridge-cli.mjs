@@ -374,6 +374,10 @@ function listBridgeJobIds(options) {
   }
 }
 
+function claudeOriginSession(env = process.env) {
+  return env.CLAUDE_SESSION_ID || env.CLAUDE_CODE_SESSION_ID || env.CODEX_COMPANION_SESSION_ID || null;
+}
+
 function originMatchesScope(origin, scope) {
   const a = origin?.family ? origin : { family: "codex", threadId: origin?.codexThreadId, accountHome: null };
   const b = scope?.family ? scope : { family: "codex", threadId: scope?.codexThreadId, accountHome: null };
@@ -598,7 +602,7 @@ async function delegate(argv, deps) {
   const permittedRoot = fs.realpathSync(path.resolve(options["permitted-root"] ?? repoRoot));
   const userPrompt = options.prompt ?? positionals.join(" ").trim();
   if (!userPrompt) throw usageError("delegate requires --prompt <text> or positional task text");
-  const codexThreadId = options["thread-id"] ?? (routing.originFamily === "claude" ? process.env.CLAUDE_SESSION_ID : process.env.CODEX_THREAD_ID);
+  const codexThreadId = options["thread-id"] ?? (routing.originFamily === "claude" ? claudeOriginSession() : process.env.CODEX_THREAD_ID);
   if (!codexThreadId) throw usageError("delegate requires --thread-id or the origin session environment variable for durable result routing");
   const claudeBinary = resolveExecutable(options.claude ?? "claude");
   const tmuxBinary = resolveExecutable(options.tmux ?? "tmux");
@@ -801,7 +805,7 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
       try { targetOrigin = bridgeState.readBridgeRequest(targetJobId, bridgeOptions).origin; } catch {}
     }
     const family = options["origin-family"] ?? targetOrigin?.family ?? "codex";
-    const threadId = options["thread-id"] ?? (family === "claude" ? process.env.CLAUDE_SESSION_ID : deps.codexThreadId ?? process.env.CODEX_THREAD_ID) ?? null;
+    const threadId = options["thread-id"] ?? (family === "claude" ? claudeOriginSession() : deps.codexThreadId ?? process.env.CODEX_THREAD_ID) ?? null;
     callerThreadId = targetOrigin?.family ? { family, threadId, accountHome: (family === "claude" ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME) ?? null } : threadId;
     // The caller is the job's origin when its Codex thread is the one that
     // delegated the job. Its wait and status print the thread's queued results

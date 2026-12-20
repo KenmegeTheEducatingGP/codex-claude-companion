@@ -10,6 +10,6 @@ The published 1.2.0 release remains the historical baseline. This draft is not e
 
 ## Using the candidate
 
-Use `codex-claude delegate --schema-version 2` with `--origin-family` and `--worker-family`, a session `--thread-id`, `--profile host`, a JSON argv `--verify-command`, and `--prompt`. `--wait` returns through the live origin; `--live-origin` enables live delivery without waiting. Claude origins use `CLAUDE_SESSION_ID` for the originating session. Optional `--config` selects routing and extensions; invalid configuration or extension failures stop the request. See the README for both command examples.
+Use `codex-claude delegate --schema-version 2` with `--origin-family` and `--worker-family`, a session `--thread-id`, `--profile host`, a JSON argv `--verify-command`, and `--prompt`. `--wait` returns through the live origin; `--live-origin` enables live delivery without waiting. Claude origins can omit `--thread-id` when `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` supplies the session UUID. Optional `--config` selects routing and extensions; invalid configuration or extension failures stop the request. See the README for both command examples.
 
 V1 jobs recover in their original schema. V2 recovery checks recorded choices, and receipts record worker and verification evidence. Repository checks and opposite-family verification must succeed for successful completion.

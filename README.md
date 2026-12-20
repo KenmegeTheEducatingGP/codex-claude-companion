@@ -18,11 +18,11 @@ codex-claude delegate --schema-version 2 --origin-family codex --worker-family c
 
 ```sh
 codex-claude delegate --schema-version 2 --origin-family claude --worker-family codex \
-  --thread-id "$CLAUDE_SESSION_ID" --task-family coding --profile host --wait \
+  --task-family coding --profile host --wait \
   --verify-command '["npm","test"]' --prompt "Implement the requested change"
 ```
 
-For Claude, `CLAUDE_SESSION_ID` must identify the originating session, including when later calling `codex-claude wait <job-id>`. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
+For a Claude origin, `delegate`, `wait` and `status` use `--thread-id` first, then `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` in that order. The companion session hook exports the last one. If none is set, pass the same Claude session UUID with `--thread-id` on each command. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
 
 The following overview describes the published 1.2.0 Codex-to-Claude baseline; v2 adds the reverse direction.
 

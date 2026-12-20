@@ -21,9 +21,15 @@ const report =
   });
 const review = JSON.stringify({ passed: true, evidence: ["independent fixture review"], findings: [] });
 
-for (const [origin, wait] of [["codex", true], ["claude", true], ["claude", false]]) {
+for (const [origin, wait, sessionKey] of [
+  ["codex", true],
+  ["claude", true],
+  ["claude", false],
+  ["claude", false, "CODEX_COMPANION_SESSION_ID"],
+  ["claude", false, "CLAUDE_CODE_SESSION_ID"]
+]) {
   test(
-    `detached v2 ${origin} origin delivers verified result via ${wait ? "waiter" : "inbox"}`,
+    `detached v2 ${origin} origin delivers verified result via ${wait ? "waiter" : "inbox"} (${sessionKey ?? "explicit"})`,
     { skip: !tmux ? "tmux is not installed" : false, timeout: 90000 },
     async (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
@@ -88,6 +94,8 @@ const id=a[a.indexOf('--session-id')+1]; send({type:'system',subtype:'init',sess
 require('readline').createInterface({input:process.stdin}).once('line',()=>send({type:'result',subtype:'success',session_id:id,result:${JSON.stringify(report)},is_error:false}));`
       );
       const worker = origin === "codex" ? "claude" : "codex";
+      const session = "11111111-1111-4111-8111-111111111111";
+      if (sessionKey) env[sessionKey] = session;
       const args = [
         cli,
         "delegate",
@@ -97,8 +105,7 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         origin,
         "--worker-family",
         worker,
-        "--thread-id",
-        "11111111-1111-4111-8111-111111111111",
+        ...(sessionKey ? [] : ["--thread-id", session]),
         "--profile",
         "host",
         "--live-origin",
@@ -177,7 +184,7 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         assert.equal(readReceipt().delivery.state, "queued");
         const status = (id) => {
           const observed = run(process.execPath, [cli, "status", jobId, "--state-dir", state, "--json"], {
-            cwd: repo, env: { ...env, CLAUDE_SESSION_ID: id }, timeout: 10000
+            cwd: repo, env: { ...env, [sessionKey ?? "CLAUDE_SESSION_ID"]: id }, timeout: 10000
           });
           assert.equal(observed.status, 0, observed.stderr);
           return JSON.parse(observed.stdout);
@@ -195,6 +202,7 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
       const request = JSON.parse(fs.readFileSync(path.join(job, "request.json")));
       assert.equal(request.schemaVersion, 2);
       assert.equal(request.origin.family, origin);
+      assert.equal(request.origin.threadId, session);
       assert.equal(request.worker.family, worker);
       assert.deepEqual(
         worker === "claude" ? request.execution.effectiveWorkerArgs : request.execution.effectiveWorkerParams,
