@@ -48,6 +48,40 @@ test("doctor reports the host catalog on demand without starting a worker", asyn
   assert.equal(payload.codexVersion, process.version);
 });
 
+test("doctor resolves relative overrides against the current directory", async (t) => {
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  process.chdir(base);
+  fs.mkdirSync("bin");
+  const relative = "./bin/fixture-node";
+  fs.symlinkSync(process.execPath, relative);
+  let payload;
+  await handleBridgeCommand("bridge-doctor", [
+    "--models", "--json", "--claude", relative, "--codex", relative, "--state-dir", base
+  ], {
+    discoverCodexModels: async () => [],
+    write: text => { payload = JSON.parse(text); }
+  });
+  assert.equal(payload.codexVersion, process.version);
+  assert.equal(payload.claudeVersion, process.version);
+});
+
+test("a failed Codex probe preserves Claude diagnostics without exposing vendor errors", async () => {
+  let payload;
+  const status = await handleBridgeCommand("bridge-doctor", [
+    "--models", "--json", "--claude", process.execPath, "--codex", process.execPath, "--state-dir", base
+  ], {
+    discoverCodexModels: async () => { throw new Error("private diagnostic"); },
+    write: text => { payload = JSON.parse(text); }
+  });
+  assert.equal(status, 2);
+  assert.equal(payload.ready, false);
+  assert.equal(payload.codexModelDiscovery, "failed");
+  assert.equal(payload.claudeVersion, process.version);
+  assert.ok(payload.claudeCapabilities);
+  assert.doesNotMatch(JSON.stringify(payload), /private diagnostic/);
+});
+
 test("overriding a route's worker family discards that family's model and effort", async () => {
   const route = await resolveCliRouting({
     config: configPath, "task-family": "coding", "origin-family": "claude", "worker-family": "codex"

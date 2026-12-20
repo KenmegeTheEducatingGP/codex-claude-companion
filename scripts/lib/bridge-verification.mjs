@@ -101,6 +101,7 @@ function buildEvidence(repository, codex, integrity, attempt) {
     ...repository.evidence.map((item) => `repository:${item}`),
     ...codex.evidence.map((item) => `${codex.source}:${item}`),
     `workspace:changed=${integrity.changedPaths.length};unexpected=${integrity.unexpectedChanges.length};preexisting-overlap=${integrity.overlapWithPreexistingDirty.length}`,
+    ...(integrity.overwrittenByChecks?.length ? [`workspace:overwritten-by-checks=${integrity.overwrittenByChecks.length}`] : []),
     `repair-attempt:${attempt}`
   ];
 }
@@ -198,7 +199,7 @@ export async function runBridgeVerification(input, dependencies = {}) {
   for (let attempt = firstAttempt; attempt <= maxRepairs; attempt += 1) {
     await reportProgress(dependencies, "workspace-snapshot", attempt);
     const afterWorkspace = await captureWorkspace(input.request.execution.canonicalWorkspacePath);
-    const integrity = analyzeBridgeWorkspaceIntegrity({
+    const workerIntegrity = analyzeBridgeWorkspaceIntegrity({
       before: input.beforeWorkspace,
       after: afterWorkspace,
       reportedFiles: result.filesChanged
@@ -206,12 +207,22 @@ export async function runBridgeVerification(input, dependencies = {}) {
     await reportProgress(dependencies, "repository-checks", attempt);
     const repository = normalizeEvidence(
       "repository",
-      await runRepositoryChecks({ request: input.request, result, integrity, attempt })
+      await runRepositoryChecks({ request: input.request, result, integrity: workerIntegrity, attempt })
     );
     await reportProgress(dependencies, "codex-review", attempt);
     // Repository checks and extension gates may produce their own artifacts.
     // Compare the verifier against the workspace it actually received.
     const beforeReview = v2 ? await captureWorkspace(input.request.execution.canonicalWorkspacePath) : null;
+    let integrity = workerIntegrity;
+    if (v2) {
+      const edits = new Set(workerIntegrity.changedPaths);
+      const overwrittenByChecks = analyzeBridgeWorkspaceIntegrity({
+        before: afterWorkspace, after: beforeReview
+      }).changedPaths.filter(file => edits.has(file));
+      if (overwrittenByChecks.length) {
+        integrity = Object.freeze({ ...workerIntegrity, overwrittenByChecks, passed: false });
+      }
+    }
     const codex = normalizeEvidence(
       verifierFamily,
       await runCodexReview({ request: input.request, result, integrity, repository, attempt })

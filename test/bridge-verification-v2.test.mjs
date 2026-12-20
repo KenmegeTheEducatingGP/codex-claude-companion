@@ -140,6 +140,36 @@ test("v2 accepts reports written by repository checks before an independent revi
   assert.deepEqual(value.attempts[0].verifierIntegrity.changedPaths, []);
 });
 
+test("v2 fails if checks overwrite a worker edit, without blaming the reviewer", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-overwritten-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir]);
+  const file = path.join(dir, "module.js");
+  fs.writeFileSync(file, "original");
+  const { input, deps } = setup("codex", "claude");
+  input.request.execution.canonicalWorkspacePath = dir;
+  input.beforeWorkspace = captureGitWorkspace(dir);
+  input.result.filesChanged = ["module.js"];
+  fs.writeFileSync(file, "worker version");
+  deps.captureWorkspace = captureGitWorkspace;
+  deps.runRepositoryChecks = async () => {
+    fs.writeFileSync(file, "original");
+    fs.writeFileSync(path.join(dir, "results.xml"), "<testsuite/>");
+    return { passed: true, evidence: ["tests passed"] };
+  };
+  let reviewed;
+  deps.runClaudeReview = async ({ integrity }) => {
+    reviewed = integrity;
+    return { passed: true, evidence: ["reviewed"] };
+  };
+  const value = await runBridgeVerification(input, deps);
+  assert.equal(value.verification.state, "failed");
+  assert.deepEqual(value.verification.integrity, { mutated: false });
+  assert.equal(reviewed.passed, false);
+  assert.deepEqual(reviewed.overwrittenByChecks, ["module.js"]);
+  assert.ok(value.verification.evidence.includes("workspace:overwritten-by-checks=1"));
+});
+
 test("v2 rejects workspace mutation during verification", async () => {
   const { input, deps } = setup("codex", "claude");
   let workspace = snapshot;
@@ -183,6 +213,40 @@ for (const family of ["codex", "claude"]) {
     });
   }
 }
+
+test("Codex verification preserves a default or explicit origin home across recovery", async (t) => {
+  const previous = process.env.CODEX_HOME;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "verifier-home-"));
+  t.after(() => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const recovery = path.join(root, "recovery");
+  const original = path.join(root, "original");
+  process.env.CODEX_HOME = recovery;
+  const seen = [];
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath,
+    recordVerification: async () => {}, recordVerificationAttempts: async () => {},
+    runProcess: async (_binary, args, { env }) => {
+      seen.push(Object.hasOwn(env, "CODEX_HOME") ? env.CODEX_HOME : null);
+      fs.writeFileSync(args[args.indexOf("--output-last-message") + 1], JSON.stringify({
+        passed: true, evidence: ["ok"], findings: []
+      }));
+      return { status: 0 };
+    }
+  });
+  const { input } = setup("claude", "codex");
+  input.request.task = { acceptance: ["test"] };
+  for (const accountHome of [null, original]) {
+    input.request.origin = { family: "codex", accountHome };
+    const review = await deps.runCodexReview({ ...input, integrity: { passed: true }, repository: { passed: true } });
+    assert.equal(review.passed, true);
+  }
+  assert.deepEqual(seen, [null, original]);
+  assert.equal(process.env.CODEX_HOME, recovery);
+});
 
 test("Claude session authentication reaches only the Claude verifier, never a repository check", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-verifier-home-"));

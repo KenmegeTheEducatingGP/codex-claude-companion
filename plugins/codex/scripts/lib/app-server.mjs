@@ -188,14 +188,18 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
   }
 
   async initialize() {
+    const ownGroup = process.platform !== "win32" && typeof this.options.onOwnedProcessGroup === "function";
     this.proc = spawn(this.options.codexBinary ?? "codex", ["app-server"], {
       cwd: this.cwd,
+      detached: ownGroup,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
       shell: process.platform === "win32" ? (process.env.SHELL || true) : false,
       windowsHide: true
     });
 
+    // Report ownership before initialize can hang, fail, or be cancelled.
+    if (ownGroup && this.proc.pid) this.options.onOwnedProcessGroup(this.proc.pid);
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
 

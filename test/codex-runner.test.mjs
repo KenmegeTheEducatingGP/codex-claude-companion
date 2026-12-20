@@ -4,6 +4,59 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runCodexWorker } from "../scripts/lib/codex-runner.mjs";
+import { buildBridgeRequest } from "../scripts/lib/bridge-request.mjs";
+
+for (const mode of ["timeout", "cancel"]) {
+  test(`Codex ${mode} verifies a noncooperative child has exited before recording cleanup`, {
+    skip: process.platform === "win32" && "POSIX process groups"
+  }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-group-"));
+    const file = name => path.join(dir, name);
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const request = buildBridgeRequest({
+      schemaVersion: 2, originFamily: "claude", workerFamily: "codex",
+      threadId: "11111111-1111-4111-8111-111111111111", profile: "host", executor: "tmux",
+      workspace: "current", workspacePath: dir, permittedRoot: dir, cwd: dir, repoRoot: dir,
+      timeout: 2, resolvedRuntimeVersion: "fixture", promptFile: "prompt", acceptance: ["test"]
+    });
+    fs.writeFileSync(file("request"), JSON.stringify(request), { mode: 0o600 });
+    fs.writeFileSync(file("prompt"), "fixture", { mode: 0o600 });
+    fs.writeFileSync(file("env"), JSON.stringify({ HOME: dir, PATH: process.env.PATH }), { mode: 0o600 });
+    fs.writeFileSync(file("codex"), `#!${process.execPath}
+const fs = require("node:fs");
+const send = value => console.log(JSON.stringify(value));
+process.on("SIGTERM", () => {});
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  const {method,id} = JSON.parse(line);
+  if (method === "initialize") send({id,result:{}});
+  if (method === "thread/start") send({id,result:{thread:{id:"t"},model:"test",approvalPolicy:"never",sandbox:{type:"readOnly"}}});
+  if (method === "turn/start") {
+    send({id,result:{turn:{id:"turn"}}});
+    require("node:child_process").spawn("/bin/sh", ["-c",
+      'trap "" TERM; echo $$ > "$HOME/child"; exec /bin/sleep 15'], {stdio:"ignore"});
+  }
+});
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
+    const cancel = mode === "cancel" ? setInterval(() => {
+      if (!fs.existsSync(file("child"))) return;
+      clearInterval(cancel);
+      fs.writeFileSync(file("cancel"), "{}", { mode: 0o600 });
+    }, 20) : null;
+    t.after(() => clearInterval(cancel));
+    const result = await runCodexWorker({
+      workerCapabilityToken: "a".repeat(43), requestFile: file("request"),
+      promptFile: file("prompt"), environmentFile: file("env"), codexBinary: file("codex"),
+      identityFile: file("identity"), heartbeatFile: file("heartbeat"), cancelFile: file("cancel"),
+      stdoutFile: file("stdout"), stderrFile: file("stderr"), exitFile: file("exit"), timeoutGraceMs: 150
+    });
+    const child = Number(fs.readFileSync(file("child"), "utf8").trim());
+    assert.ok(Number.isInteger(child) && child > 0);
+    assert.equal(result[mode === "timeout" ? "timedOut" : "cancelled"], true);
+    assert.throws(() => process.kill(child, 0), { code: "ESRCH" });
+    assert.equal(JSON.parse(fs.readFileSync(file("exit"))).treeTerminated, true);
+  });
+}
 
 for (const mode of ["success", "mismatch", "timeout", "cancel", "granular", "effort"])
   test(`Codex runner ${mode}`, async (t) => {

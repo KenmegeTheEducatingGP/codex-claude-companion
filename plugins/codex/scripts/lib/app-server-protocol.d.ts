@@ -52,6 +52,8 @@ export type ThreadResumeParams = Omit<RawThreadResumeParams, "persistExtendedHis
 export interface CodexAppServerClientOptions {
   env?: NodeJS.ProcessEnv;
   codexBinary?: string;
+  /** Dedicated POSIX worker only. The caller owns cleanup of this process group. */
+  onOwnedProcessGroup?: (pid: number) => void;
   signal?: AbortSignal;
   clientInfo?: ClientInfo;
   capabilities?: InitializeCapabilities;

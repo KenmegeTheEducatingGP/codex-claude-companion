@@ -127,7 +127,9 @@ async function forceTerminateRecordedTree(identityFile, graceMilliseconds) {
   return forceTerminateProcessTree(pid, graceMilliseconds);
 }
 
-async function forceTerminateProcessTree(pid, graceMilliseconds) {
+export async function forceTerminateProcessTree(pid, graceMilliseconds) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  if (!processTreeAlive(pid)) return true;
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
   } else {
@@ -313,6 +315,12 @@ export async function discover(jobId, currentSnapshot, options = {}) {
   return [structuredClone(identity)];
 }
 
+function inspectExit(exit) {
+  return exit.treeTerminated === false
+    ? { classification: "stale", reason: "worker process tree cleanup unconfirmed" }
+    : { classification: "dead", exit };
+}
+
 export async function inspectProcess(identity, options = {}) {
   const jobId = identity?.jobId ?? options.jobId ??
     (typeof identity?.tmuxSession === "string" && /^ccb-[0-9A-HJKMNP-TV-Z]{26}$/.test(identity.tmuxSession)
@@ -332,7 +340,7 @@ export async function inspectProcess(identity, options = {}) {
     identity.tmuxSession, runCommand);
   if (pane.classification === "missing") {
     exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
-    if (exit) return { classification: "dead", exit };
+    if (exit) return inspectExit(exit);
     if (runner && runner.workerPid === identity.workerPid &&
         runner.claudeSessionId === identity.claudeSessionId &&
         Number.isInteger(runner.claudePid) && runner.claudePid > 0) {
@@ -392,8 +400,10 @@ export async function inspectProcess(identity, options = {}) {
       return { classification: "live", paneId: pane.paneId, panePid: pane.panePid,
         workerPid: runner.workerPid, codexPid: runner.codexPid };
     }
-    exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
-    if (exit) return { classification: "dead", exit };
+    // The direct server can exit before its remaining commands. Allow for
+    // both signal grace periods before expecting the verified receipt.
+    exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 1500);
+    if (exit) return inspectExit(exit);
     return { classification: "stale", reason: "recorded Codex app-server is not a direct runner child" };
   }
   if (!runner || runner.workerPid !== identity.workerPid ||
@@ -407,7 +417,7 @@ export async function inspectProcess(identity, options = {}) {
     // fsynced its authoritative exit receipt. Treat that handoff as a bounded
     // completion race, not as stale ownership that strands recovery.
     exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
-    if (exit) return { classification: "dead", exit };
+    if (exit) return inspectExit(exit);
     return { classification: "stale", reason: "recorded Claude process tree is not attributable" };
   }
   return {
@@ -613,11 +623,16 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
   const session = deriveTmuxSessionName(launch.jobId);
   if (launch.tmuxSession !== session) throw new Error("launch tmux identity does not match its job id");
   const target = `=${session}`;
+  const codexWorker = launch.claudeSessionId === launch.jobId;
   const present = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["has-session", "-t", target]));
   if (present.status === 1) {
     const exit = typeof launch.artifacts?.exitFile === "string"
       ? readJsonIfPresent(launch.artifacts.exitFile)
       : null;
+    if (exit?.treeTerminated === false ||
+        (codexWorker && exit && (!attributedExit(exit, launch) || exit.treeTerminated !== true))) {
+      throw new Error(`Worker process tree cleanup unconfirmed: ${session}`);
+    }
     if (exit) return { cancelled: false, alreadyExited: true, tmuxSession: session, reason, exit };
     throw new Error(`tmux worker session is missing without a durable exit record: ${session}`);
   }
@@ -642,6 +657,9 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     remaining = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["has-session", "-t", target]));
     if (receipt) break;
     if (remaining.status === 1) {
+      // The runner may have finished while tmux was checking the session.
+      receipt = readJsonIfPresent(launch.artifacts.exitFile);
+      if (receipt) break;
       throw new Error(`tmux disappeared without a verified runner tree-cleanup receipt: ${session}`);
     }
     if (remaining.status !== 0) {
@@ -654,8 +672,11 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["kill-session", "-t", target]));
     throw new Error(`cancellation timed out without a verified runner tree-cleanup receipt: ${session}`);
   }
-  if (receipt.cancelled !== true || receipt.treeTerminated !== true || receipt.error !== null) {
-    throw new Error(`runner did not verify complete Claude tree cleanup: ${session}`);
+  const cleanExit = codexWorker
+    ? attributedExit(receipt, launch) && receipt.error === "cancelled"
+    : receipt.error === null;
+  if (receipt.cancelled !== true || receipt.treeTerminated !== true || !cleanExit) {
+    throw new Error(`runner did not verify complete ${codexWorker ? "Codex" : "Claude"} tree cleanup: ${session}`);
   }
   if (remaining.status === 0) {
     const killed = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["kill-session", "-t", target]));

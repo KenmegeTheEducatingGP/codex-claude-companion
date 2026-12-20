@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildBridgeRequest } from "../scripts/lib/bridge-request.mjs";
-import { launchTmuxClaudeWorker, inspectProcess } from "../scripts/lib/tmux-executor.mjs";
+import { cancelTmuxClaudeWorker, launchTmuxClaudeWorker, inspectProcess } from "../scripts/lib/tmux-executor.mjs";
 
 for (const family of ["claude", "codex"]) {
   test(`v2 ${family} dispatch binds its runner and short-lived exit`, async () => {
@@ -106,4 +106,34 @@ test("Codex inspection requires the recorded app-server to remain a direct child
     assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 4242 })).classification, "live");
     assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 1 })).classification, "stale");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Codex cancellation accepts only an attributed cancellation with verified tree cleanup", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-cancel-codex-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const jobId = "ccb_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  for (const [treeTerminated, pid, success] of [[false, 404, false], [true, 405, false], [true, 404, true]]) {
+    const cancelFile = path.join(root, `cancel-${treeTerminated}-${pid}`);
+    const exitFile = path.join(root, "exit.json");
+    const launch = {
+      jobId, tmuxSession: `ccb-${jobId.slice(4)}`, workerPid: 404,
+      claudeSessionId: jobId, artifacts: { cancelFile, exitFile }
+    };
+    let confirmed = false;
+    const options = {
+      tmuxBinary: process.execPath,
+      runCommand: () => ({ status: fs.existsSync(cancelFile) ? 1 : 0 }),
+      stateOperations: {
+        requestCancellation: async () => fs.writeFileSync(exitFile, JSON.stringify({
+          cancelled: true, workerPid: pid, claudeSessionId: jobId, workerSessionId: "thread",
+          treeTerminated, error: "cancelled"
+        }), { mode: 0o600 }),
+        confirmCancellation: async () => { confirmed = true; }
+      }
+    };
+    const pending = cancelTmuxClaudeWorker(launch, "cancel fixture", options);
+    if (success) await pending;
+    else await assert.rejects(pending, /cleanup/);
+    assert.equal(confirmed, success);
+  }
 });

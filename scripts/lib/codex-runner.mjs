@@ -12,6 +12,7 @@ import {
   writeBridgeInputAck
 } from "./bridge-input.mjs";
 import { readBridgeEvents } from "./bridge-state.mjs";
+import { forceTerminateProcessTree } from "./tmux-executor.mjs";
 import { reloadBridgeExtensions, checkResolvedModel } from "./bridge-extensions.mjs";
 
 const allowedEnv = new Set([
@@ -69,7 +70,7 @@ function approvalPolicyName(policy) {
   return null;
 }
 
-async function runCodexWorkerInner(spec) {
+async function runCodexWorkerInner(spec, ownership) {
   if (spec.brokerAuthority !== undefined || !/^[A-Za-z0-9_-]{43}$/.test(spec.workerCapabilityToken ?? ""))
     throw new Error("invalid runner authority");
   const request = JSON.parse(fs.readFileSync(spec.requestFile, "utf8"));
@@ -181,6 +182,10 @@ async function runCodexWorkerInner(spec) {
     connecting = CodexAppServerClient.connect(request.execution.canonicalWorkspacePath, {
       disableBroker: true,
       codexBinary: spec.codexBinary,
+      onOwnedProcessGroup(pid) {
+        ownership.pgid = pid;
+        ownership.treeTerminated = false;
+      },
       env,
       signal: controller.signal
     });
@@ -353,14 +358,31 @@ async function runCodexWorkerInner(spec) {
     for (const [sig, fn] of signalHandlers) process.off(sig, fn);
     if (!client && connecting) await connecting.catch(() => {});
     if (client) {
-      if (error && threadId && turnId)
-        await Promise.race([
-          client.request("turn/interrupt", { threadId, turnId }).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, spec.timeoutGraceMs ?? 2000))
-        ]);
-      await client.close().catch(() => {});
-      if (client.stderr) fs.appendFileSync(spec.stderrFile, client.stderr, { mode: 0o600 });
+      if (error && threadId && turnId) {
+        let timer;
+        try {
+          await Promise.race([
+            client.request("turn/interrupt", { threadId, turnId }),
+            new Promise(resolve => { timer = setTimeout(resolve, spec.timeoutGraceMs ?? 2000); })
+          ]);
+        } catch {
+          // A closed server can reject synchronously. Still reap its group.
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      await client.close().catch(() => {
+        ownership.treeTerminated = false;
+        error ??= "Codex app-server shutdown failed";
+      });
     }
+    // Closing the protocol connection only waits for the direct child.
+    // Its own group may still contain commands started during the turn.
+    if (ownership.pgid) {
+      ownership.treeTerminated = await forceTerminateProcessTree(ownership.pgid, spec.timeoutGraceMs ?? 500);
+    }
+    if (!ownership.treeTerminated) error = "Codex process tree cleanup unconfirmed";
+    if (client?.stderr) fs.appendFileSync(spec.stderrFile, client.stderr, { mode: 0o600 });
   }
   const result = {
     workerPid: process.pid,
@@ -371,7 +393,7 @@ async function runCodexWorkerInner(spec) {
     error,
     timedOut,
     cancelled,
-    treeTerminated: true,
+    treeTerminated: ownership.treeTerminated,
     exitedAt: new Date().toISOString(),
     effective
   };
@@ -379,8 +401,9 @@ async function runCodexWorkerInner(spec) {
   return result;
 }
 export async function runCodexWorker(spec) {
+  const ownership = { pgid: null, treeTerminated: true };
   try {
-    return await runCodexWorkerInner(spec);
+    return await runCodexWorkerInner(spec, ownership);
   } catch (error) {
     const result = {
       workerPid: process.pid,
@@ -391,7 +414,7 @@ export async function runCodexWorker(spec) {
       error: String(error.message ?? error),
       timedOut: false,
       cancelled: false,
-      treeTerminated: true,
+      treeTerminated: ownership.treeTerminated,
       exitedAt: new Date().toISOString(),
       effective: null
     };

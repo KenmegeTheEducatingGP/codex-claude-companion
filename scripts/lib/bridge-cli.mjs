@@ -95,8 +95,8 @@ function verificationCommands(value) {
 }
 
 function resolveExecutable(nameOrPath) {
-  const candidates = path.isAbsolute(nameOrPath)
-    ? [nameOrPath]
+  const candidates = path.isAbsolute(nameOrPath) || nameOrPath.includes("/") || nameOrPath.includes(path.sep)
+    ? [path.resolve(nameOrPath)]
     : String(process.env.PATH ?? "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, nameOrPath));
   for (const candidate of candidates) {
     try {
@@ -874,22 +874,43 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     };
     if (options.models) {
       const cwd = process.cwd();
-      payload.claudeVersion = claude ? workerVersion(claude, cwd, "claude") : null;
-      payload.codexVersion = codex ? workerVersion(codex, cwd, "codex") : null;
-      if (claude) {
-        const help = runCommand(claude, ["--help"], { cwd, timeout: 10_000 });
-        payload.claudeCapabilities = !help.error && help.status === 0 ? parseClaudeCapabilities(help.stdout) : null;
-        const catalog = payload.claudeCapabilities?.flags.includes("--input-format")
-          ? discoverClaudeModels({ claudeBinary: claude, cwd, env: workerEnvironment({}, "claude") })
-          : null;
-        payload.claudeModels = catalog?.models ?? null;
-        payload.claudeApplied = catalog?.applied ?? null;
+      payload.claudeVersion = null;
+      payload.claudeModelDiscovery = "unavailable";
+      payload.codexVersion = null;
+      payload.codexModels = null;
+      payload.codexModelDiscovery = "unavailable";
+      // Doctor is diagnostic. A failed probe must not suppress the other
+      // provider's results or print private configuration from an error.
+      try {
+        if (claude) {
+          payload.claudeVersion = workerVersion(claude, cwd, "claude");
+          const help = runCommand(claude, ["--help"], { cwd, timeout: 10_000 });
+          if (help.error || help.status !== 0) throw new Error("Claude help failed");
+          payload.claudeCapabilities = parseClaudeCapabilities(help.stdout);
+          const catalog = payload.claudeCapabilities.flags.includes("--input-format")
+            ? discoverClaudeModels({ claudeBinary: claude, cwd, env: workerEnvironment({}, "claude") })
+            : null;
+          payload.claudeModels = catalog?.models ?? null;
+          payload.claudeApplied = catalog?.applied ?? null;
+          if (catalog) payload.claudeModelDiscovery = "available";
+        }
+      } catch {
+        payload.ready = false;
+        payload.claudeModelDiscovery = "failed";
+        payload.claudeDiagnostic = "Could not inspect Claude Code. Check the selected executable and configuration.";
       }
-      const discover = deps.discoverCodexModels ?? discoverCodexModels;
-      payload.codexModels = codex
-        ? await discover({ codexBinary: codex, cwd, env: workerEnvironment({}, "codex") })
-        : null;
-      payload.codexModelDiscovery = payload.codexModels === null ? "unavailable" : "available";
+      try {
+        if (codex) {
+          payload.codexVersion = workerVersion(codex, cwd, "codex");
+          const discover = deps.discoverCodexModels ?? discoverCodexModels;
+          payload.codexModels = await discover({ codexBinary: codex, cwd, env: workerEnvironment({}, "codex") });
+          if (payload.codexModels !== null) payload.codexModelDiscovery = "available";
+        }
+      } catch {
+        payload.ready = false;
+        payload.codexModelDiscovery = "failed";
+        payload.codexDiagnostic = "Could not inspect Codex. Check the selected CLI and its app-server support.";
+      }
     }
     await output(payload, options.json, deps.write);
     return payload.ready ? 0 : 2;

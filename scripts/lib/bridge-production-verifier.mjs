@@ -210,6 +210,7 @@ function codexVerifierPrompt({ request, result, integrity, repository }) {
     changedPaths: integrity.changedPaths,
     unexpectedChanges: integrity.unexpectedChanges,
     reportedButUnchanged: integrity.reportedButUnchanged,
+    ...(integrity.overwrittenByChecks ? { overwrittenByChecks: integrity.overwrittenByChecks } : {}),
     passed: integrity.passed
   };
   return [
@@ -256,7 +257,10 @@ async function codexReview(codexBinary, { request, result, integrity, repository
     const params = request.schemaVersion === 2 ? resolveFamilyProfile(request.verification.profile, "codex").workerParams : { sandbox: "read-only" };
     const profileArgs = [...(params.sandbox ? ["--sandbox", params.sandbox] : []), ...(params.approvalPolicy ? ["-c", `approval_policy=${JSON.stringify(params.approvalPolicy)}`] : [])];
     const env = verifierEnvironment();
-    if (request.origin?.family === "codex" && request.origin.accountHome) env.CODEX_HOME = request.origin.accountHome;
+    if (request.schemaVersion === 2 && request.origin?.family === "codex") {
+      if (request.origin.accountHome === null) delete env.CODEX_HOME;
+      else if (request.origin.accountHome) env.CODEX_HOME = request.origin.accountHome;
+    }
     const outcome = await (options.runProcess ?? runCommandCapture)(codexBinary, [
       "exec", "--ephemeral", ...profileArgs, "--cd",
       request.execution.canonicalWorkspacePath, "--output-schema", schemaFile,
