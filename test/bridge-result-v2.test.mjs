@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { buildBridgeRequest } from "../scripts/lib/bridge-request.mjs";
 import {
   buildBridgeWorkerPrompt,
@@ -37,7 +38,19 @@ const report = {
   findings: [],
   blockers: []
 };
+test("v2 result schema requires workers to report permission-only edits", () => {
+  const schema = JSON.parse(readFileSync(new URL("../schemas/bridge-result.schema.json", import.meta.url), "utf8"));
+  assert.match(schema.$defs.v2.properties.filesChanged.description, /permission-only changes/);
+});
+
 for (const family of ["claude", "codex"]) {
+  test(`v2 ${family} prompt includes permission-only edits in filesChanged`, () => {
+    const prompt = buildBridgeWorkerPrompt({ request: request(family), userPrompt: "Make check.sh executable." });
+    assert.match(prompt, /filesChanged must include.*workspace-relative.*permissions/);
+    assert.match(prompt, /permission-only changes.*chmod \+x/);
+    assert.doesNotMatch(prompt, /only workspace-relative paths whose contents, type, or existence/);
+  });
+
   test(`v2 ${family} binds terminal identity and fails malformed reports`, () => {
     const r = request(family);
     const id = family === "claude" ? r.execution.workerSessionId : "thread-actual";

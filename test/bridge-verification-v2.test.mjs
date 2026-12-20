@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runBridgeVerification } from "../scripts/lib/bridge-verification.mjs";
-import { captureGitWorkspace, createProductionBridgeVerificationDependencies } from "../scripts/lib/bridge-production-verifier.mjs";
+import { captureGitWorkspace, createProductionBridgeVerificationDependencies, runProductionRepositoryChecks } from "../scripts/lib/bridge-production-verifier.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -67,6 +67,32 @@ for (const [worker, verifier] of [
   ["claude", "codex"],
   ["codex", "claude"]
 ]) {
+  test(`v2 ${worker} must report making a script executable to pass ${verifier} verification`, {
+    skip: process.platform === "win32" && "POSIX executable permissions"
+  }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-mode-report-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const script = path.join(dir, "check.sh");
+    fs.writeFileSync(script, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+    execFileSync("git", ["init", "-q", dir]);
+    execFileSync("git", ["-C", dir, "add", "check.sh"]);
+    const { input, deps } = setup(worker, verifier);
+    input.request.execution.canonicalWorkspacePath = dir;
+    input.beforeWorkspace = captureGitWorkspace(dir);
+    fs.chmodSync(script, 0o755);
+    deps.captureWorkspace = captureGitWorkspace;
+    deps.runRepositoryChecks = value => runProductionRepositoryChecks(value, { verificationCommands: [["./check.sh"]] });
+
+    const omitted = await runBridgeVerification(input, deps);
+    assert.equal(omitted.verification.state, "failed");
+    assert.deepEqual(omitted.attempts[0].integrity.unexpectedChanges, ["check.sh"]);
+    input.result.filesChanged = ["check.sh"];
+    const reported = await runBridgeVerification(input, deps);
+    assert.equal(reported.verification.state, "passed");
+    assert.equal(reported.verification.verifierFamily, verifier);
+    assert.deepEqual(reported.attempts[0].integrity.changedPaths, ["check.sh"]);
+  });
+
   test(`v2 ${worker} uses ${verifier}`, async () => {
     const { input, deps } = setup(worker, verifier);
     const value = await runBridgeVerification(input, deps);

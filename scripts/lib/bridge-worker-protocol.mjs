@@ -48,8 +48,14 @@ export function buildBridgeWorkerPrompt({ request, userPrompt }) {
     `End with ${BRIDGE_RESULT_MARKER} on its own line followed by exactly one JSON object with:`,
     "summary (string), filesChanged (string[]), commandsRun ({command,status,exitCode}[]),",
     "testsRun ({command,status,summary}[]), findings ({title,detail}[]), and blockers ({title,detail}[]).",
-    "filesChanged must contain only workspace-relative paths whose contents, type, or existence this worker actually changed during this job.",
-    "Do not list files merely reviewed, inspected, or already dirty before the job; use [] when this worker made no file changes.",
+    ...(request.schemaVersion === 2 ? [
+      "filesChanged must include every workspace-relative path whose contents, type, existence, or regular-file permissions this worker changed during this job.",
+      "Include permission-only changes such as chmod +x even when the file contents are unchanged.",
+      "Exclude files you only inspected and pre-existing changes you did not modify. Use [] if you changed nothing."
+    ] : [
+      "filesChanged must contain only workspace-relative paths whose contents, type, or existence this worker actually changed during this job.",
+      "Do not list files merely reviewed, inspected, or already dirty before the job; use [] when this worker made no file changes."
+    ]),
     "Allowed command statuses: passed, failed, interrupted, unknown. Allowed test statuses: passed, failed, not-run.",
     "The bridge owns job identity, session identity, exit status, artifact paths, and the final completed/failed/cancelled state."
   ].join("\n");

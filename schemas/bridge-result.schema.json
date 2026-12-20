@@ -123,7 +123,11 @@
         "workerFamily": { "enum": ["claude", "codex"] },
         "status": { "$ref": "#/$defs/v1/properties/status" },
         "summary": { "$ref": "#/$defs/v1/properties/summary" },
-        "filesChanged": { "$ref": "#/$defs/v1/properties/filesChanged" },
+        "filesChanged": {
+          "description": "All workspace-relative paths whose contents, type, existence, or regular-file permissions the worker changed during this job. Include permission-only changes such as making a script executable. Exclude files only inspected or left unchanged. Report an empty array for no edits.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/v1/properties/filesChanged/items" }
+        },
         "commandsRun": { "$ref": "#/$defs/v1/properties/commandsRun" },
         "testsRun": { "$ref": "#/$defs/v1/properties/testsRun" },
         "findings": { "$ref": "#/$defs/v1/properties/findings" },
