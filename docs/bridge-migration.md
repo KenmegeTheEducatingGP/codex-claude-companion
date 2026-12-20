@@ -203,6 +203,7 @@ not read this file. Example:
 }
 ```
 
+- `defaults.maxRepairs` accepts 0 or 1, matching the CLI and broker.
 - `defaults.profile` cannot be `sandbox-autonomous`. `overagePolicy` accepts only
   `stop`: the bridge never continues into overage billing.
 - `reviewLanePolicy` is `host`, `review-readonly`, `standard` or `null` (1.x

@@ -17,7 +17,7 @@
           "enum": ["host", "review-readonly", "standard", "trusted-autonomous"]
         },
         "workerFamily": { "enum": ["claude", "codex"] },
-        "maxRepairs": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "maxRepairs": { "type": "integer", "minimum": 0, "maximum": 1 },
         "overagePolicy": {
           "description": "What a job does when the worker starts drawing on overage billing. stop is the only value: the bridge never enables or continues into overage.",
           "enum": ["stop"]

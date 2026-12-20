@@ -90,3 +90,20 @@ for (const family of ["claude", "codex"]) {
     }
   });
 }
+
+test("Codex inspection requires the recorded app-server to remain a direct child", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-inspect-codex-"));
+  try {
+    fs.mkdirSync(path.join(root, "runtime"));
+    const jobId = "ccb_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+    const identity = { jobId, executor: "tmux", tmuxSession: `ccb-${jobId.slice(4)}`,
+      paneId: "%3", panePid: 4242, workerPid: 4242, claudeSessionId: jobId };
+    fs.writeFileSync(path.join(root, "runtime", "identity.json"), JSON.stringify({
+      workerPid: 4242, claudeSessionId: jobId, codexPid: 5252
+    }));
+    const options = { jobDir: root, tmuxBinary: process.execPath, exitArtifactGraceMs: 0,
+      runCommand: () => ({ status: 0, stdout: `${identity.tmuxSession}\t%3\t4242`, stderr: "" }) };
+    assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 4242 })).classification, "live");
+    assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 1 })).classification, "stale");
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

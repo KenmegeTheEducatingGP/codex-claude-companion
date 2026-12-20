@@ -184,6 +184,38 @@ for (const family of ["codex", "claude"]) {
   }
 }
 
+test("Claude session authentication reaches only the Claude verifier, never a repository check", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-verifier-home-"));
+  const previous = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  t.after(() => {
+    if (previous == null) delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    else process.env.CLAUDE_CODE_OAUTH_TOKEN = previous;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.CLAUDE_CODE_OAUTH_TOKEN = "test-session-only";
+  execFileSync("git", ["init", "-q", dir]);
+  const { input } = setup("codex", "claude");
+  input.request.task = { acceptance: ["test"] };
+  input.request.origin = { family: "claude", accountHome: process.env.CLAUDE_CONFIG_DIR ?? null };
+  input.request.execution.canonicalWorkspacePath = dir;
+  const check = [process.execPath, "-e", "process.exit(process.env.CLAUDE_CODE_OAUTH_TOKEN ? 1 : 0)"];
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath, claudeBinary: process.execPath,
+    recordVerification: async () => {}, recordVerificationAttempts: async () => {},
+    verificationCommands: [check],
+    extensions: [{ name: "test", hooks: { gates: () => [{ name: "isolation", argv: check, cwd: dir, timeoutSeconds: 5 }] } }],
+    runProcess: async (_binary, _args, { env }) => {
+      assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, "test-session-only");
+      return { status: 0, stdout: JSON.stringify({ structured_output: { passed: true, evidence: ["ok"], findings: [] } }) };
+    }
+  });
+  const repository = await deps.runRepositoryChecks(input);
+  assert.equal(repository.passed, true);
+  const report = await deps.runClaudeReview({ ...input, integrity: { passed: true }, repository });
+  assert.equal(report.passed, true);
+  assert.doesNotMatch(JSON.stringify([report, repository]), /test-session-only/);
+});
+
 test("Claude verification requests a native schema and rejects invalid structured output", async () => {
   const { input } = setup("codex", "claude");
   input.request.task = { acceptance: ["test"] };

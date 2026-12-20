@@ -233,7 +233,7 @@ function printUsage() {
       "  codex-claude list [--json]",
       "  codex-claude gc [--older-than-days <days>] [--limit <1-64>] [--apply] [--json]",
       "  codex-claude bridge-doctor [--json] [--models] [--codex <path>] [--claude <path>]",
-      "  --models                    report installed CLI versions and live Codex model/effort choices",
+      "  --models                    report CLI versions and available worker models and efforts",
       "  --verify-command <JSON argv> repeatable; required origin-supplied independent verification command",
       "  Compatibility alias: codex-claude-review",
       "",

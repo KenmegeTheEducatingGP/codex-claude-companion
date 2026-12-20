@@ -14,7 +14,10 @@ command defaults below are separate policies. See [v2 effort validation](bridge-
 Run `codex-claude bridge-doctor --models --json` to inspect the current
 installation without starting a turn. `codexModels` comes from the signed-in
 app-server. `claudeCapabilities` reports the flags and effort syntax shown by
-Claude Code's help. It cannot confirm plan access to a particular model.
+Claude Code's help. On supported installations, `claudeModels` lists the
+selectors and effort levels exposed during startup and `claudeApplied` shows
+the worker's default selection. A null field means the CLI did not provide it.
+Neither probe performs inference or guarantees plan access.
 
 The Claude verifier requests [structured output](https://code.claude.com/docs/en/headless)
 and validates the report before accepting a verdict. Repository checks finish

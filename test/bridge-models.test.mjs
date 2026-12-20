@@ -5,6 +5,25 @@ import os from "node:os";
 import path from "node:path";
 import { discoverCodexModels, parseClaudeCapabilities } from "../scripts/lib/bridge-models.mjs";
 
+test("Claude discovery uses only control messages and reports model metadata without settings", async () => {
+  const { discoverClaudeModels } = await import("../scripts/lib/bridge-models.mjs");
+  const result = discoverClaudeModels({ claudeBinary: "fixture", cwd: process.cwd(), env: {}, run: (_bin, args, opts) => {
+    assert.ok(args.includes("--no-session-persistence"));
+    const requests = opts.inputData.trim().split("\n").map(JSON.parse);
+    assert.deepEqual(requests.map(msg => msg.type), ["control_request", "control_request"]);
+    assert.deepEqual(requests.map(msg => msg.request.subtype), ["initialize", "get_settings"]);
+    const stdout = requests.map(({ request_id }, index) => JSON.stringify({
+      type: "control_response", response: { request_id, subtype: "success", response: index === 0
+        ? { account: "private", models: [{ value: "host", supportedEffortLevels: ["high"], description: "private" }] }
+        : { applied: { model: "host", effort: "high" }, sources: ["private"] } }
+    })).join("\n");
+    return { status: 0, stdout };
+  } });
+  assert.deepEqual(result, {
+    models: [{ id: "host", supportedEfforts: ["high"] }], applied: { model: "host", effort: "high" }
+  });
+});
+
 test("Claude capabilities come from the chosen CLI's help, not an account entitlement guess", () => {
   assert.deepEqual(
     parseClaudeCapabilities(`

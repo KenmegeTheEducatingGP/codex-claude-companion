@@ -34,8 +34,9 @@ export async function resolveCliRouting(options, env = process.env) {
   if (workerFamily === originFamily) {
     throw new Error("Bridge origin and worker must belong to different families");
   }
-  const model = options.model ?? route.model;
-  const effort = options.effort ?? route.effort;
+  const compatible = route.family == null || route.family === workerFamily;
+  const model = options.model ?? (compatible ? route.model : null);
+  const effort = options.effort ?? (compatible ? route.effort : null);
   const check = await checkResolvedModel(extensions, { family: workerFamily, model, phase: "request" });
   if (!check.ok) throw new Error(`Resolved model refused by ${check.extension}: ${check.reason}`);
   return {

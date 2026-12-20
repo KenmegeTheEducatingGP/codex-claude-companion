@@ -39,7 +39,10 @@ function assertTerminal(result, receipt, origin) {
   if (!new Set(["completed", "failed", "cancelled"]).has(result.status) || receipt.workerState !== result.status) {
     throw new Error("delivery accepts only normalized terminal worker results bound to the receipt state");
   }
-  if (receipt.delivery.state !== "pending") throw new Error("delivery requires a pending durable delivery receipt");
+  if (receipt.delivery.state !== "pending" &&
+      !(receipt.schemaVersion === 2 && receipt.delivery.state === "queued")) {
+    throw new Error("delivery requires a pending durable delivery receipt");
+  }
   if (result.jobId !== receipt.jobId) throw new Error("result and receipt job ids do not match");
   assertOrigin(origin);
 }
@@ -146,6 +149,13 @@ function assertStateOperations(stateOperations) {
 export async function deliverBridgeResult(options) {
   const { result, receipt, origin, stateOperations } = options;
   assertTerminal(result, receipt, origin);
+  // The inbox owns an already queued result. Only its drain can acknowledge it.
+  if (receipt.delivery.state === "queued") {
+    return {
+      state: "queued", route: "inbox", jobId: result.jobId,
+      ...(origin.family === "claude" || options.liveOrigin === true ? { reason: ORIGIN_BUSY } : {})
+    };
+  }
   assertStateOperations(stateOperations);
   const route = typeof options.waiter === "function" && (!origin.family || options.liveOrigin === true) ? "waiter" : "origin";
   const claim = await stateOperations.claimDelivery(result.jobId, { route, origin: structuredClone(origin) });

@@ -21,7 +21,8 @@ const report =
   });
 const review = JSON.stringify({ passed: true, evidence: ["independent fixture review"], findings: [] });
 
-for (const [origin, wait, sessionKey] of [
+for (const [origin, wait, sessionKey, deny] of [
+  ["claude", true, undefined, true],
   ["codex", true],
   ["claude", true],
   ["claude", false],
@@ -29,7 +30,8 @@ for (const [origin, wait, sessionKey] of [
   ["claude", false, "CLAUDE_CODE_SESSION_ID"]
 ]) {
   test(
-    `detached v2 ${origin} origin delivers verified result via ${wait ? "waiter" : "inbox"} (${sessionKey ?? "explicit"})`,
+    deny ? "denied Codex launch fails durably and releases the workspace" :
+      `detached v2 ${origin} origin delivers verified result via ${wait ? "waiter" : "inbox"} (${sessionKey ?? "explicit"})`,
     { skip: !tmux ? "tmux is not installed" : false, timeout: 90000 },
     async (t) => {
       const root = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-e2e-"));
@@ -65,7 +67,10 @@ for (const [origin, wait, sessionKey] of [
         assert.equal(p.status, 0, p.stderr);
       }
       const config = path.join(root, "config.json");
-      fs.writeFileSync(config, JSON.stringify({ schemaVersion: 1, routing: {} }));
+      const policy = path.join(root, "deny.mjs");
+      if (deny) fs.writeFileSync(policy, `export default {apiVersion:1,name:"deny",
+        validateResolvedModel({phase}) {return {ok: phase !== "launch", reason: "fixture denial"}}};`);
+      fs.writeFileSync(config, JSON.stringify({ schemaVersion: 1, routing: {}, extensions: deny ? [policy] : [] }));
       const executable = (name, body) => {
         const p = path.join(root, name);
         fs.writeFileSync(p, `#!${process.execPath}\n${body}`, { mode: 0o700 });
@@ -82,7 +87,7 @@ const fs=require('fs'), a=process.argv.slice(2), send=x=>process.stdout.write(JS
 if(a.includes('--version')) { console.log('fixture 1'); process.exit(0); }
 if(a[0]==='exec') { fs.writeFileSync(a[a.indexOf('--output-last-message')+1], ${JSON.stringify(review)}); process.exit(0); }
 if(a[0]!=='app-server') process.exit(2);
-require('readline').createInterface({input:process.stdin}).on('line', l=>{const m=JSON.parse(l); if(m.method==='initialize') send({id:m.id,result:{}}); if(m.method==='thread/start') send({id:m.id,result:{thread:{id:'fixture-thread'},model:'fixture',approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}}}); if(m.method==='turn/start'){ send({id:m.id,result:{turn:{id:'fixture-turn'}}}); send({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{type:'agentMessage',text:${JSON.stringify(report)}}}}); send({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed'}}}); }});`
+require('readline').createInterface({input:process.stdin}).on('line', l=>{const m=JSON.parse(l); if(m.method==='initialize') send({id:m.id,result:{}}); if(m.method==='thread/start') send({id:m.id,result:{thread:{id:'fixture-thread'},model:'fixture',approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}}}); if(m.method==='turn/start'){ send({id:m.id,result:{turn:{id:'fixture-turn'}}}); setTimeout(()=>{ send({method:'item/completed',params:{threadId:'fixture-thread',turnId:'fixture-turn',item:{type:'agentMessage',text:${JSON.stringify(report)}}}}); send({method:'turn/completed',params:{threadId:'fixture-thread',turn:{id:'fixture-turn',status:'completed'}}}); }, 1500); }});`
       );
       const claude = executable(
         "claude",
@@ -156,7 +161,7 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         : "no job created";
       assert.equal(
         result.status,
-        0,
+        deny ? 3 : 0,
         `delegate failed: ${result.error ?? ""}\n${result.stderr}\n${result.stdout}\n${diagnostics}`
       );
       assert.ok(jobId, "delegate must create a durable job");
@@ -179,9 +184,38 @@ require('readline').createInterface({input:process.stdin}).once('line',()=>send(
         await delay(50);
       }
       const terminal = JSON.parse(fs.readFileSync(path.join(job, "result.json")));
+      if (deny) {
+        assert.equal(terminal.status, "failed");
+        assert.match(terminal.summary, /Codex/);
+        assert.match(JSON.stringify(terminal.blockers), /fixture denial/);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(job, "state.json"))).dispatch, null);
+        assert.equal(JSON.parse(fs.readFileSync(path.join(job, "receipt.json"))).delivery.state, "acknowledged");
+        assert.deepEqual(fs.readdirSync(path.join(state, "leases")), []);
+        return;
+      }
       if (!wait) {
         const readReceipt = () => JSON.parse(fs.readFileSync(path.join(job, "receipt.json")));
         assert.equal(readReceipt().delivery.state, "queued");
+        if (!sessionKey) {
+          const recovery = run(process.execPath, [cli, "recover", jobId, "--state-dir", state, "--json"], {
+            cwd: repo, env, timeout: 10000
+          });
+          assert.equal(recovery.status, 0, recovery.stderr);
+          const { brokerPid: recoveredPid } = JSON.parse(recovery.stdout);
+          assert.ok(Number.isInteger(recoveredPid) && recoveredPid > 0);
+          const deadline = Date.now() + 10000;
+          for (;;) {
+            try {
+              process.kill(recoveredPid, 0);
+            } catch (error) {
+              if (error.code === "ESRCH") break;
+              throw error;
+            }
+            assert.ok(Date.now() < deadline, "queued recovery did not settle");
+            await delay(50);
+          }
+          assert.equal(readReceipt().delivery.state, "queued");
+        }
         const status = (id) => {
           const observed = run(process.execPath, [cli, "status", jobId, "--state-dir", state, "--json"], {
             cwd: repo, env: { ...env, [sessionKey ?? "CLAUDE_SESSION_ID"]: id }, timeout: 10000

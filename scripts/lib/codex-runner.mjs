@@ -191,6 +191,10 @@ async function runCodexWorkerInner(spec) {
       () => {}
     );
     client = await race(connecting);
+    if (!Number.isInteger(client.proc?.pid) || client.proc.pid <= 0)
+      throw new Error("direct Codex app-server child identity unavailable");
+    identity.codexPid = client.proc.pid;
+    atomic(spec.identityFile, identity);
     const events = [];
     let wake;
     client.setNotificationHandler((event) => {

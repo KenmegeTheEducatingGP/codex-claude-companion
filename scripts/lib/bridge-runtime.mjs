@@ -494,6 +494,7 @@ export function createBridgeRuntime(options = {}) {
             { ...clone(terminal), supervisorLeaseToken: leaseToken },
             stateOptions
           );
+          if (!terminal.observedIdentity) await coordination.clearStartingReservation(jobId, leaseToken);
           return snapshot();
         },
         async persistResult(jobId, leaseToken, result) {
@@ -555,6 +556,7 @@ export function createBridgeRuntime(options = {}) {
       }
 
       const executor = {
+        readFailedLaunch: () => executorApi.readFailedLaunch?.(immutableRequest, jobDir),
         async launch(launchOptions) {
           const launched = await executorApi.launchTmuxClaudeWorker({
             ...executorOptions,

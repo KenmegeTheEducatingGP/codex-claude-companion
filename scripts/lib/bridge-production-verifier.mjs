@@ -308,7 +308,18 @@ async function claudeReview(binary, input, options) {
   const { request } = input;
   const profile = resolveFamilyProfile(request.verification.profile, "claude");
   const env = verifierEnvironment();
-  if (request.origin?.family === "claude" && request.origin.accountHome) env.CLAUDE_CONFIG_DIR = request.origin.accountHome;
+  if (request.origin?.family === "claude") {
+    const home = request.origin.accountHome;
+    // Only the Claude process can inherit Claude's existing login, and only
+    // from the originating home. Repository checks and gates stay isolated.
+    if (home === (process.env.CLAUDE_CONFIG_DIR ?? null)) {
+      for (const key of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) {
+        if (process.env[key]) env[key] = process.env[key];
+      }
+    }
+    if (home) env.CLAUDE_CONFIG_DIR = home;
+    else delete env.CLAUDE_CONFIG_DIR;
+  }
   const prompt = codexVerifierPrompt(input).replace("Claude implementation worker", "Codex implementation worker") + '\nReturn only JSON with boolean passed, nonempty string array evidence, and string array findings.';
   const outcome = await (options.runProcess ?? runCommandCapture)(binary, ["-p", "--output-format", "json", "--json-schema", REVIEW_SCHEMA, ...profile.workerArgs, prompt], {
     cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, env

@@ -48,6 +48,15 @@ test("doctor reports the host catalog on demand without starting a worker", asyn
   assert.equal(payload.codexVersion, process.version);
 });
 
+test("overriding a route's worker family discards that family's model and effort", async () => {
+  const route = await resolveCliRouting({
+    config: configPath, "task-family": "coding", "origin-family": "claude", "worker-family": "codex"
+  }, emptyEnv);
+  assert.equal(route.workerFamily, "codex");
+  assert.equal(route.model, null);
+  assert.equal(route.effort, null);
+});
+
 test("same-family flags and routes fail before creating a job", async () => {
   const state = path.join(base, "same-family");
   for (const args of [

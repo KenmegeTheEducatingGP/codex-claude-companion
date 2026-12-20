@@ -9,10 +9,10 @@
 ## 1.3.0 release candidate: delegate in either direction
 
 Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
-the Codex account's model IDs and efforts, and the flags advertised by Claude
-Code. Add `--json` for scripts. The command lists capabilities without starting
-a model turn or resuming jobs. Claude CLI flags do not establish which models
-your subscription includes.
+the Codex and Claude model choices, and the effort levels each CLI advertises.
+Add `--json` for scripts. The command reads the Codex model catalog and Claude
+Code's startup settings without starting a model turn or resuming jobs.
+An advertised model still requires access on the active account.
 
 The 1.3.0 candidate is unreleased. Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. Run these from the origin session in a Git checkout with both CLIs and tmux available. Replace the prompt and verification command for your repository:
 

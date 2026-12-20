@@ -1,6 +1,40 @@
 import { CodexAppServerClient } from "../../plugins/codex/scripts/lib/app-server.mjs";
+import { runCommand } from "./process.mjs";
 
 const nonempty = (value) => typeof value === "string" && value.trim().length > 0;
+
+// Only called by the opt-in doctor probe. The vendor's full control replies
+// include account and settings data and must never enter diagnostic output.
+export function discoverClaudeModels({ claudeBinary, cwd, env, run = runCommand }) {
+  const inputData = ["initialize", "get_settings"].map(subtype =>
+    JSON.stringify({ type: "control_request", request_id: subtype, request: { subtype } })
+  ).join("\n") + "\n";
+  const outcome = run(claudeBinary, [
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+    "--verbose", "--strict-mcp-config", "--tools", "", "--no-session-persistence"
+  ], { cwd, env, inputData, timeout: 12_000 });
+  if (outcome.error || outcome.status !== 0) return null;
+  let models = null;
+  let applied = null;
+  for (const line of outcome.stdout.split("\n")) {
+    let message;
+    try { message = JSON.parse(line); } catch { continue; }
+    const reply = message?.response;
+    if (message?.type !== "control_response" || reply?.subtype !== "success") continue;
+    const data = reply.response;
+    if (reply.request_id === "initialize" && Array.isArray(data?.models)) {
+      models = data.models.filter(item => nonempty(item?.value)).map(item => ({
+        id: item.value,
+        supportedEfforts: Array.isArray(item.supportedEffortLevels)
+          ? item.supportedEffortLevels.filter(nonempty) : null
+      }));
+    }
+    if (reply.request_id === "get_settings" && nonempty(data?.applied?.model)) {
+      applied = { model: data.applied.model, effort: nonempty(data.applied.effort) ? data.applied.effort : null };
+    }
+  }
+  return models || applied ? { models, applied } : null;
+}
 
 // Help advertises flags and effort syntax, not which models an account owns.
 export function parseClaudeCapabilities(help) {

@@ -11,7 +11,7 @@ import { persistBridgeBrokerSpec } from "./bridge-broker.mjs";
 import { inspectBridgeRuntimeCompatibility } from "./bridge-runtime.mjs";
 import { buildBridgeRequest } from "./bridge-request.mjs";
 import { workerEnvironment } from "./tmux-executor.mjs";
-import { discoverCodexModels, parseClaudeCapabilities } from "./bridge-models.mjs";
+import { discoverClaudeModels, discoverCodexModels, parseClaudeCapabilities } from "./bridge-models.mjs";
 import * as bridgeState from "./bridge-state.mjs";
 import { claimBridgeInboxResult, describeBridgeResult } from "./bridge-delivery.mjs";
 import {
@@ -169,6 +169,10 @@ function renderOutput(payload, json) {
     const { effortLevels, flags } = payload.claudeCapabilities;
     lines.push(`Claude CLI efforts: ${effortLevels?.join(", ") ?? "not advertised"}`);
     lines.push(`Claude CLI flags: ${flags.join(", ") || "not advertised"}`);
+    if (payload.claudeApplied) lines.push(`Claude worker default: ${payload.claudeApplied.model}`);
+    for (const model of payload.claudeModels ?? []) {
+      lines.push(`Claude ${model.id}: ${model.supportedEfforts?.join(", ") || "not advertised"}`);
+    }
   }
   if (Array.isArray(payload.codexModels)) {
     for (const model of payload.codexModels) {
@@ -875,6 +879,11 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
       if (claude) {
         const help = runCommand(claude, ["--help"], { cwd, timeout: 10_000 });
         payload.claudeCapabilities = !help.error && help.status === 0 ? parseClaudeCapabilities(help.stdout) : null;
+        const catalog = payload.claudeCapabilities?.flags.includes("--input-format")
+          ? discoverClaudeModels({ claudeBinary: claude, cwd, env: workerEnvironment({}, "claude") })
+          : null;
+        payload.claudeModels = catalog?.models ?? null;
+        payload.claudeApplied = catalog?.applied ?? null;
       }
       const discover = deps.discoverCodexModels ?? discoverCodexModels;
       payload.codexModels = codex

@@ -116,10 +116,10 @@ function normalizeArtifactPaths(values) {
   }))];
 }
 
-function failureReport(error) {
+function failureReport(error, family) {
   const detail = redactText(error?.message ?? error).slice(0, 2_000);
   return {
-    summary: "Claude worker returned an invalid structured result.",
+    summary: `${family} worker returned an invalid structured result.`,
     filesChanged: [], commandsRun: [], testsRun: [], findings: [],
     blockers: [{ title: "Invalid worker result", detail }]
   };
@@ -127,6 +127,8 @@ function failureReport(error) {
 
 export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPaths }) {
   validateBridgeRequestContract(request);
+  const family = request.worker.family === "codex" ? "Codex" : "Claude";
+  let structurallyFailed = false;
   let terminal;
   let report;
   try {
@@ -135,16 +137,16 @@ export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPat
     report = parseReport(terminal.result);
   } catch (error) {
     if (/session identity mismatch/i.test(error.message) || /quota/i.test(error.message)) throw error;
-    report = failureReport(error);
+    structurallyFailed = true;
+    report = failureReport(error, family);
   }
   const cancelled = exit?.cancelled === true;
   const failedExit = exit?.code !== 0 || exit?.error || terminal?.is_error === true || terminal?.subtype === "error";
-  const structurallyFailed = report.summary === "Claude worker returned an invalid structured result.";
   const status = cancelled ? "cancelled" : (failedExit || structurallyFailed ? "failed" : "completed");
   if (failedExit && !cancelled) {
     report.blockers.push({
-      title: "Claude worker exit failure",
-      detail: redactText(exit?.error || `Claude exited with code ${String(exit?.code)} and signal ${String(exit?.signal)}`).slice(0, 2_000)
+      title: `${family} worker exit failure`,
+      detail: redactText(exit?.error || `${family} exited with code ${String(exit?.code)} and signal ${String(exit?.signal)}`).slice(0, 2_000)
     });
   }
   const result = {
@@ -162,7 +164,7 @@ export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPat
   try {
     validateBridgeResultContract(result);
   } catch (error) {
-    Object.assign(result, failureReport(error), { status: cancelled ? "cancelled" : "failed" });
+    Object.assign(result, failureReport(error, family), { status: cancelled ? "cancelled" : "failed" });
     validateBridgeResultContract(result);
   }
   return Object.freeze(result);

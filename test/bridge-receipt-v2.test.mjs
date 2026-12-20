@@ -171,6 +171,22 @@ test("direct delivery and inbox drain use the saved Codex home, even after accou
   assert.equal(process.env.CODEX_HOME, recovery);
 });
 
+test("a recovered queued Claude origin stays in the inbox and settles the broker", async () => {
+  const req = request("claude");
+  const done = updateBridgeWorkerReceipt(createBridgeReceipt(req), "completed", null, effective);
+  const receipt = { ...done, delivery: { ...done.delivery, state: "queued", route: "inbox" } };
+  const outcome = await deliverBridgeResult({
+    origin: req.origin, result: result(req), receipt,
+    stateOperations: {
+      claimDelivery: async () => assert.fail("must not re-claim a queued result"),
+      acknowledgeDelivery: async () => assert.fail("only the origin can acknowledge")
+    }
+  });
+  assert.equal(outcome.state, "queued");
+  assert.equal(outcome.route, "inbox");
+  assert.equal(outcome.reason, ORIGIN_BUSY);
+});
+
 test("v2 idle Codex resumes, idle Claude queues", async () => {
   for (const family of ["codex", "claude"]) {
     const req = request(family);

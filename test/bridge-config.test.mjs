@@ -94,6 +94,14 @@ test("the config schema is a strict Draft 2020-12 contract aligned with the prof
   assert.equal(validateBridgeConfigContract(exampleConfig()).schemaVersion, 1);
 });
 
+test("config rejects repair counts the bounded runtime cannot execute", () => {
+  for (const maxRepairs of [2, 3]) {
+    const file = writeConfig({ schemaVersion: 1, defaults: { maxRepairs } });
+    assert.throws(() => loadBridgeConfig({ env: { CODEX_CLAUDE_CONFIG: file } }),
+      error => error.code === "config_invalid" && /maxRepairs/.test(error.message));
+  }
+});
+
 test("invalid config files fail closed with stable error codes", () => {
   const cases = [
     ["{not json", "config_invalid_json"],
