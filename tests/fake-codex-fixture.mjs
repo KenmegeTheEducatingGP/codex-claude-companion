@@ -362,6 +362,9 @@ rl.on("line", (line) => {
       }
 
       case "thread/resume": {
+        if (BEHAVIOR === "record-resume-home") {
+          state.resumeHomes = [...(state.resumeHomes ?? []), process.env.CODEX_HOME ?? null];
+        }
         if (requiresExperimental("persistExtendedHistory", message, state) || requiresExperimental("persistFullHistory", message, state)) {
           throw new Error("thread/resume.persistFullHistory requires experimentalApi capability");
         }

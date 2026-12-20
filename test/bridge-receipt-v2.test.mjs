@@ -6,7 +6,12 @@ import {
   updateBridgeWorkerReceipt,
   updateBridgeVerificationReceipt
 } from "../scripts/lib/bridge-receipt.mjs";
-import { deliverBridgeResult, ORIGIN_BUSY } from "../scripts/lib/bridge-delivery.mjs";
+import { deliverBridgeResult, drainBridgeInbox, ORIGIN_BUSY } from "../scripts/lib/bridge-delivery.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { buildEnv, installFakeCodex } from "../tests/fake-codex-fixture.mjs";
+import { CodexAppServerClient } from "../plugins/codex/scripts/lib/app-server.mjs";
 
 function request(originFamily) {
   return buildBridgeRequest({
@@ -119,6 +124,53 @@ for (const family of ["codex", "claude"]) {
     assert.equal(queued.attempt, 0);
   });
 }
+test("direct delivery and inbox drain use the saved Codex home, even after account changes", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-resume-home-"));
+  const previous = { PATH: process.env.PATH, CODEX_HOME: process.env.CODEX_HOME };
+  t.after(() => {
+    process.env.PATH = previous.PATH;
+    if (previous.CODEX_HOME === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous.CODEX_HOME;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  installFakeCodex(dir, "record-resume-home");
+  process.env.PATH = buildEnv(dir).PATH;
+  const saved = path.join(dir, "original");
+  const recovery = path.join(dir, "recovery");
+  fs.mkdirSync(saved);
+  fs.mkdirSync(recovery);
+  process.env.CODEX_HOME = recovery;
+  const req = request("codex");
+  const client = await CodexAppServerClient.connect(dir, {
+    disableBroker: true, env: { ...process.env, CODEX_HOME: saved }
+  });
+  let threadId;
+  try {
+    threadId = (await client.request("thread/start", { cwd: dir, ephemeral: false })).thread.id;
+  } finally {
+    await client.close();
+  }
+  const origin = { ...req.origin, cwd: dir, threadId, accountHome: saved };
+  const receipt = updateBridgeWorkerReceipt(createBridgeReceipt(req), "completed", null, effective);
+  const stateOperations = {
+    claimDelivery: async () => ({ accepted: true, claimId: "direct" }),
+    acknowledgeDelivery: async () => {},
+    claimInbox: async (target) => ({
+      inboxClaimId: "queued", deliveryClaimId: "retry",
+      item: { jobId: req.jobId, origin: target, prompt: "queued result" }
+    }),
+    acknowledgeInboxDelivery: async () => {}
+  };
+  const delivered = await deliverBridgeResult({ origin, result: result(req), receipt, stateOperations });
+  assert.equal(delivered.state, "acknowledged");
+  assert.equal((await drainBridgeInbox({ origin, stateOperations })).state, "acknowledged");
+  const defaultHome = { ...origin, accountHome: null };
+  assert.equal((await drainBridgeInbox({ origin: defaultHome, stateOperations })).state, "acknowledged");
+  const state = JSON.parse(fs.readFileSync(path.join(dir, "fake-codex-state.json"), "utf8"));
+  assert.deepEqual(state.resumeHomes, [saved, saved, null]);
+  assert.equal(process.env.CODEX_HOME, recovery);
+});
+
 test("v2 idle Codex resumes, idle Claude queues", async () => {
   for (const family of ["codex", "claude"]) {
     const req = request(family);

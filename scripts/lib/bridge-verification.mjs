@@ -209,12 +209,15 @@ export async function runBridgeVerification(input, dependencies = {}) {
       await runRepositoryChecks({ request: input.request, result, integrity, attempt })
     );
     await reportProgress(dependencies, "codex-review", attempt);
+    // Repository checks and extension gates may produce their own artifacts.
+    // Compare the verifier against the workspace it actually received.
+    const beforeReview = v2 ? await captureWorkspace(input.request.execution.canonicalWorkspacePath) : null;
     const codex = normalizeEvidence(
       verifierFamily,
       await runCodexReview({ request: input.request, result, integrity, repository, attempt })
     );
     const finalWorkspace = v2 ? await captureWorkspace(input.request.execution.canonicalWorkspacePath) : afterWorkspace;
-    const verifierIntegrity = v2 ? analyzeBridgeWorkspaceIntegrity({ before: afterWorkspace, after: finalWorkspace }) : null;
+    const verifierIntegrity = v2 ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: finalWorkspace }) : null;
     const passed = repository.passed && codex.passed && integrity.passed && (!verifierIntegrity || verifierIntegrity.passed);
     let record = Object.freeze({ attempt, passed, repository, codex, integrity, ...(v2 ? { verifierIntegrity } : {}) });
     attempts.push(record);

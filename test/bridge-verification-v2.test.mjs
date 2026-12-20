@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { runBridgeVerification } from "../scripts/lib/bridge-verification.mjs";
-import { createProductionBridgeVerificationDependencies } from "../scripts/lib/bridge-production-verifier.mjs";
+import { captureGitWorkspace, createProductionBridgeVerificationDependencies } from "../scripts/lib/bridge-production-verifier.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -123,14 +123,35 @@ test("resumed failed repair preserves verifier mutation in receipt", async () =>
   const value = await runBridgeVerification(input, deps);
   assert.deepEqual(value.verification.integrity, { mutated: true });
 });
+test("v2 accepts reports written by repository checks before an independent review", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-check-report-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir]);
+  const { input, deps } = setup("claude", "codex");
+  input.request.execution.canonicalWorkspacePath = dir;
+  deps.captureWorkspace = captureGitWorkspace;
+  deps.runRepositoryChecks = async () => {
+    fs.writeFileSync(path.join(dir, "test-results.xml"), "<testsuite/>");
+    return { passed: true, evidence: ["report written"] };
+  };
+  const value = await runBridgeVerification(input, deps);
+  assert.equal(value.verification.state, "passed");
+  assert.deepEqual(value.verification.integrity, { mutated: false });
+  assert.deepEqual(value.attempts[0].verifierIntegrity.changedPaths, []);
+});
+
 test("v2 rejects workspace mutation during verification", async () => {
   const { input, deps } = setup("codex", "claude");
-  let count = 0;
-  deps.captureWorkspace = async () =>
-    ++count === 1 ? snapshot : { entries: [{ path: "changed", fingerprint: "a" }] };
+  let workspace = snapshot;
+  deps.captureWorkspace = async () => workspace;
+  deps.runClaudeReview = async () => {
+    workspace = { entries: [{ path: "changed", fingerprint: "a" }] };
+    return { passed: true, evidence: ["review finished"] };
+  };
   const value = await runBridgeVerification(input, deps);
   assert.equal(value.verification.state, "failed");
   assert.deepEqual(value.verification.integrity, { mutated: true });
+  assert.deepEqual(value.attempts[0].verifierIntegrity.changedPaths, ["changed"]);
 });
 
 for (const family of ["codex", "claude"]) {

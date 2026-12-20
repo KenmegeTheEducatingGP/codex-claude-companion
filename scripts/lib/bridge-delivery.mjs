@@ -112,11 +112,20 @@ export function describeBridgeResult({ result, receipt, origin }) {
 }
 
 export function createCodexOriginAdapter(options = {}) {
-  return async ({ cwd, resumeThreadId, prompt }) => {
+  return async ({ cwd, resumeThreadId, prompt, accountHome }) => {
     const runTurn = options.runTurn ?? (await import("../../plugins/codex/scripts/lib/codex.mjs")).runAppServerTurn;
+    // A v1 origin has no account record. In v2, null explicitly means the
+    // default home, even when recovery runs with another CODEX_HOME.
+    let env;
+    if (accountHome !== undefined) {
+      env = { ...process.env };
+      if (accountHome === null) delete env.CODEX_HOME;
+      else env.CODEX_HOME = accountHome;
+    }
     const response = await runTurn(cwd, {
       resumeThreadId,
       prompt,
+      ...(env ? { env } : {}),
       disableBroker: true,
       timeoutMs: options.timeoutMs ?? 15_000
     });
@@ -176,6 +185,7 @@ export async function deliverBridgeResult(options) {
       : await (options.originAdapter ?? createCodexOriginAdapter())({
         cwd: origin.cwd,
         resumeThreadId: origin.threadId ?? origin.codexThreadId,
+        ...(origin.family === "codex" ? { accountHome: origin.accountHome } : {}),
         prompt: conciseOriginPrompt(envelope),
         jobId: result.jobId
       });
@@ -295,6 +305,7 @@ export async function drainBridgeInbox(options) {
       : await (options.originAdapter ?? createCodexOriginAdapter())({
         cwd: origin.cwd,
         resumeThreadId: origin.threadId ?? origin.codexThreadId,
+        ...(origin.family === "codex" ? { accountHome: origin.accountHome } : {}),
         prompt: redactText(item.prompt).slice(0, 1_200),
         jobId: item.jobId
       });
