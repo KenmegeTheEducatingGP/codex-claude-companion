@@ -158,3 +158,13 @@ npm package versions cannot be overwritten. If a bad version is published:
 
 2. Publish a fixed patch version.
 3. Edit the GitHub Release notes to point users to the fixed version.
+
+## Unreleased 1.3.0 preparation
+
+Treat the 1.3.0 version metadata as development only. Before any separately authorized publication, verify the exact integrated artifacts, v1 recovery, both v2 directions, opposite-family verification, clean install and both executable names. Preserve the historical 1.2.0 release record and upstream attribution. No release, tag, test pass or publish is implied by this checklist.
+
+- [ ] Check the exact candidate version and package contents with a clean install; exercise both executable names.
+- [ ] Run the documented lint, test, coverage, Windows smoke and pack checks on the final candidate and record results.
+- [ ] Exercise both directions, live and detached delivery, recovery and v1 compatibility; inspect results and receipts.
+- [ ] Complete independent review and required CI on the final bytes; retain attribution and the 1.2.0 historical record.
+- [ ] Obtain the required publication authorization and verify package identity and trusted-publisher configuration before release.

@@ -35,7 +35,7 @@ migration with alias and rollback tests.
 The public qualifier is **Codex-Claude Bridge by Kenmege**. It is an independent
 community project and is not affiliated with or endorsed by OpenAI or
 Anthropic. OpenAI's `openai/codex-plugin-cc` is a Claude Code-to-Codex plugin;
-this bridge is a Codex-to-Claude control plane. OpenAI-derived plugin manifests,
+the published 1.2.0 bridge is a Codex-to-Claude control plane; unreleased 1.3.0 develops the reverse direction too. OpenAI-derived plugin manifests,
 command conventions, and bundled components retain their applicable copyright
 notices and attribution. Product-owned identity remains separate from upstream
 attribution.
@@ -100,9 +100,8 @@ evidence above.
 ## Contracts schemaVersion 2, the host profile, and the config file
 
 This section covers the contract and configuration layer for delegation in both
-directions: Codex to Claude, as today, and Claude to Codex. The command-line
-flags that use it arrive in a later change; until then every command keeps
-writing the 1.x contracts described above.
+directions: Codex to Claude and Claude to Codex. The CLI accepts schema v2
+flags; existing 1.x jobs retain their original contracts through recovery.
 
 ### Versioned contracts
 
@@ -267,3 +266,7 @@ A release that reads only schemaVersion 1 cannot run a v2 job. Before
 downgrading, settle or cancel the non-terminal v2 jobs (`codex-claude list
 --json`, then `codex-claude cancel <id>`). 1.x jobs stay readable by every
 version, and older versions ignore the config file.
+
+## Unreleased 1.3.0 migration
+
+Schema v2 is additive. Existing v1 jobs retain their original on-disk schema through recovery; do not rewrite in-flight jobs to migrate them. Keep the established command names, state and attribution. Version 1.2.0 remains the historical published baseline; this development version is not a release announcement. See [runtime compatibility](bridge-runtime-compatibility.md) for configuration and examples.

@@ -200,3 +200,9 @@ Production callers validate receipts through `validateBridgeReceiptContract` in 
 Cancellation is two-phase in the durable ledger: `cancel_requested` records caller intent and its timestamp; only a later schema-valid `cancelled` lifecycle event confirms that the executor stopped the worker and releases the workspace lease.
 
 Product identity and compatibility policy are frozen separately in [Bridge identity and migration](bridge-migration.md).
+
+## Unreleased: bidirectional schema v2
+
+The v2 work extends delegation from Codex to Claude and from Claude to Codex. The `host` profile leaves permission settings to the worker's host; it is not an independent permission grant. Invalid configuration, extension loading or policy failures must stop job creation; recovery revalidates recorded extension and account choices. A live origin waiter prints the result before acknowledging it; otherwise durable delivery permits later retrieval. Claude origins must not be resumed as Codex threads. Verification uses the opposite family: Codex for a Claude worker and a fresh Claude verifier for a Codex worker, alongside repository checks and extension gates. A failed or unavailable verifier is not a success. These are the unreleased 1.3.0 candidate contracts; validate the final integrated artifacts before publication.
+
+See [runtime compatibility](bridge-runtime-compatibility.md) for examples and recovery details.

@@ -1,7 +1,7 @@
 {
   "name": "claude-review",
-  "version": "1.2.0",
-  "description": "Delegate durable Claude coding jobs from Codex with tmux ownership, recovery, collaboration, and independent verification, or run isolated read-only review lanes.",
+  "version": "1.3.0",
+  "description": "Delegate durable coding jobs between Codex and Claude with tmux ownership, recovery, collaboration, and independent verification, or run isolated read-only review lanes.",
   "author": {
     "name": "Kennedy Umege"
   },
@@ -23,8 +23,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex-Claude Bridge",
-    "shortDescription": "Durable Claude delegation from Codex with recovery and independent verification",
-    "longDescription": "Use Codex-Claude Bridge to delegate Claude coding work to a tmux-owned worker while Codex remains responsive, monitors durable state, exchanges messages, recovers interrupted jobs, and runs an independent verification command. Legacy workspace and isolated high-scrutiny, adversarial, deep multi-agent, and security review lanes remain available for compatibility.",
+    "shortDescription": "Durable Codex-Claude delegation in either direction with recovery and independent verification",
+    "longDescription": "Use Codex-Claude Bridge to delegate durable coding work in either direction between Codex and Claude to a tmux-owned worker while the origin stays responsive, monitors durable state, exchanges messages, recovers interrupted jobs, and runs an independent verification command. Legacy workspace and isolated high-scrutiny, adversarial, deep multi-agent, and security review lanes remain available for compatibility.",
     "developerName": "Kennedy Umege",
     "category": "Coding",
     "capabilities": [

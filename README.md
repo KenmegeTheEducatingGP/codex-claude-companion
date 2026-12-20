@@ -6,6 +6,26 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen.svg)](#requirements)
 
+## 1.3.0 release candidate: delegate in either direction
+
+The 1.3.0 candidate is unreleased. Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. Run these from the origin session in a Git checkout with both CLIs and tmux available. Replace the prompt and verification command for your repository:
+
+```sh
+codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
+  --thread-id "$CODEX_THREAD_ID" --task-family coding --profile host --wait \
+  --verify-command '["npm","test"]' --prompt "Implement the requested change"
+```
+
+```sh
+codex-claude delegate --schema-version 2 --origin-family claude --worker-family codex \
+  --thread-id "$CLAUDE_SESSION_ID" --task-family coding --profile host --wait \
+  --verify-command '["npm","test"]' --prompt "Implement the requested change"
+```
+
+For Claude, `CLAUDE_SESSION_ID` must identify the originating session, including when later calling `codex-claude wait <job-id>`. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
+
+The following overview describes the published 1.2.0 Codex-to-Claude baseline; v2 adds the reverse direction.
+
 > A durable Codex-to-Claude control plane with tmux process ownership, recovery,
 > collaboration, result delivery, and independent verification.
 
@@ -394,9 +414,8 @@ you know up-front whether the budget cap will apply.
 
 The bridge contracts now have a schemaVersion 2 that describes delegation in
 both directions: Codex to Claude, and Claude to Codex. The verifier is always
-the other family. The command-line flags that use it arrive in a later change;
-until then the commands keep writing the 1.x contracts, and every 1.x job stays
-readable.
+the other family. The v2 CLI selects these contracts explicitly; existing 1.x
+jobs remain readable and retain their original schema during recovery.
 
 - **`host` profile.** For a schemaVersion 2 request, `host` passes no
   permission, sandbox or approval setting, so the host's own Claude or Codex

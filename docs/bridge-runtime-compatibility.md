@@ -60,3 +60,22 @@ The coordination interface remains a durability contract, not an in-memory
 convenience API. Alternate implementations should be accepted only with
 crash/restart tests proving lease, reservation, cancellation, delivery, and
 discovery recovery.
+
+## Unreleased 1.3.0: schema v2
+
+V1 remains the default without v2 options or configuration. Existing v1 jobs keep their original schema during recovery. V2 selects an origin and the opposite worker family, with explicit CLI choices taking precedence over routing configuration. `host` leaves permission settings to the host. Configuration or extension errors, inconsistent family choices and denied models are errors, not silent fallbacks. Recovery checks recorded configuration and extension decisions again; an ambiguous worker crash must not start a second turn automatically.
+
+For example, from a Codex origin (replace paths and IDs with those of the active session):
+
+```sh
+codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
+  --thread-id "$CODEX_THREAD_ID" --turn-id "$CODEX_TURN_ID" \
+  --task-family coding --profile host --config /path/to/bridge-config.json \
+  --live-origin --verify-command '["npm","test"]' -- "Implement the requested change"
+```
+
+From a Claude origin, use `--origin-family claude --worker-family codex` and its session ID for `--thread-id`. Run `wait <job-id>` in that same Claude session with `CLAUDE_SESSION_ID` set to the originating session ID. A live waiter prints before acknowledgement; absent a waiter, use the durable inbox. A failed output must remain available for retry. Claude origins are not resumed as Codex sessions.
+
+Independent verification uses Codex for a Claude worker and a fresh Claude verifier for a Codex worker, plus requested repository checks and extension gates. Mutation during verification, a failed gate, malformed evidence or an unavailable verifier prevents successful verification. The candidate remains unreleased; validate the final integrated artifacts before publishing.
+
+`--config` selects an explicit configuration file; a missing or invalid explicit file, invalid extension, or rejected model fails before job creation. `--wait` enables live-origin handling and waits; `--live-origin` enables that handling without waiting. An origin waiter prints before acknowledging; if output fails, delivery remains retrievable. For Claude, retain the same `CLAUDE_SESSION_ID` and account context when waiting. Inspect the result and receipt for the worker family, effective worker settings, verification and delivery evidence. Recovery retains the recorded schema and revalidates recorded extension and account decisions.
