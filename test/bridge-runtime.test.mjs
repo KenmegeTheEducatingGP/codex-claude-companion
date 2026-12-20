@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { createBridgeCoordinationOperations } from "../scripts/lib/bridge-messaging.mjs";
 
 import {
   adaptBridgeLedgerSnapshot,
@@ -15,6 +16,61 @@ import {
 } from "../scripts/lib/bridge-state.mjs";
 
 const JOB_ID = "ccb_01J00000000000000000000000";
+
+test("v2 recovery compares idempotent checks with the original worker edit after a crash", async t => {
+  const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-check-crash-"));
+  t.after(() => fs.rmSync(jobDir, { recursive: true, force: true }));
+  const request = {
+    schemaVersion: 2, jobId: JOB_ID, origin: { family: "claude" },
+    worker: { family: "codex" }, verification: { family: "claude", profile: "host" },
+    execution: { canonicalWorkspacePath: jobDir }
+  };
+  const snapshot = fingerprint => ({ entries: [{ path: "module.js", fingerprint }] });
+  let content = "worker";
+  let checks = 0;
+  let evidence;
+  const run = () => createBridgeRuntime({
+    stateApi: {
+      getBridgeBrokerAuthority: () => ({ jobId: JOB_ID, token: "authority" }),
+      getBridgeJob: () => ({ jobId: JOB_ID, status: "completed" }),
+      readBridgeRequest: () => request,
+      readBridgeResult: () => ({ status: "completed", jobId: JOB_ID, filesChanged: ["module.js"] }),
+      recordDispatch() {}, transitionBridgeJob() {}, writeBridgeResult() {},
+      resolveBridgeJobDir: () => jobDir
+    },
+    coordination: {
+      ...createBridgeCoordinationOperations({ brokerAuthorityForJob: jobId => ({ jobId, token: "authority" }) }),
+      readStartingReservation: () => null, readCancellationClaim: () => null,
+      readDelivery: () => ({ state: "pending" }),
+      readReceipt: () => ({ workerState: "completed", verification: { state: "pending" } })
+    },
+    inboxDrainFn: async () => {},
+    supervisorFn: async () => ({ action: "verification-required" }),
+    verificationDependencies: {
+      captureWorkspace: async () => snapshot(content),
+      runRepositoryChecks: async () => {
+        content = "regenerated";
+        if (++checks === 1) throw new Error("broker interrupted after overwrite");
+        return { passed: true, evidence: ["checks passed"] };
+      },
+      runClaudeReview: async () => ({ passed: true, evidence: ["reviewed"] }),
+      persistVerification: async value => { evidence = value; }
+    }
+  }).run({ jobId: JOB_ID, prompt: "work", beforeWorkspace: snapshot("original") });
+  await assert.rejects(run(), /broker interrupted after overwrite/);
+  assert.equal(evidence, undefined);
+  const checkpoint = path.join(jobDir, "runtime", "verification-worker-0.json");
+  const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
+  assert.deepEqual(saved.snapshot, snapshot("worker"));
+  if (process.platform !== "win32") assert.equal(fs.statSync(checkpoint).mode & 0o077, 0);
+  assert.equal((await run()).classification, "failed");
+  assert.equal(checks, 2);
+  assert.deepEqual(evidence.attempts[0].integrity.overwrittenByChecks, ["module.js"]);
+  assert.equal(evidence.verification.integrity.mutated, false);
+  fs.writeFileSync(checkpoint, JSON.stringify({ ...saved, attempt: 1 }));
+  await assert.rejects(run(), /worker workspace checkpoint is invalid/);
+  assert.equal(checks, 2);
+});
 
 function verificationDependencies() {
   return {

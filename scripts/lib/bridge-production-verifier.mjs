@@ -325,9 +325,17 @@ async function claudeReview(binary, input, options) {
     else delete env.CLAUDE_CONFIG_DIR;
   }
   const prompt = codexVerifierPrompt(input).replace("Claude implementation worker", "Codex implementation worker") + '\nReturn only JSON with boolean passed, nonempty string array evidence, and string array findings.';
-  const outcome = await (options.runProcess ?? runCommandCapture)(binary, ["-p", "--output-format", "json", "--json-schema", REVIEW_SCHEMA, ...profile.workerArgs, prompt], {
-    cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, env
-  });
+  let outcome;
+  try {
+    outcome = await (options.runProcess ?? runCommandCapture)(binary, [
+      "-p", "--output-format", "json", "--json-schema", REVIEW_SCHEMA, ...profile.workerArgs
+    ], {
+      cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs,
+      maxBuffer: 16 * 1024 * 1024, env, inputData: prompt
+    });
+  } catch (error) {
+    outcome = { status: null, error };
+  }
   if (outcome.error || outcome.status !== 0) return { passed: false, evidence: ["Claude verifier process failed"], findings: [processDiagnostics(outcome)] };
   try {
     const envelope = JSON.parse(outcome.stdout);

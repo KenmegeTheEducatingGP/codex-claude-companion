@@ -280,6 +280,46 @@ test("Claude session authentication reaches only the Claude verifier, never a re
   assert.doesNotMatch(JSON.stringify([report, repository]), /test-session-only/);
 });
 
+test("Claude reads large worker evidence intact from stdin without exposing it in argv", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-large-review-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const binary = path.join(dir, "claude");
+  fs.writeFileSync(binary, `#!${process.execPath}
+const prompt = require("node:fs").readFileSync(0, "utf8");
+if (process.argv.some(arg => arg.includes("large-report")) ||
+    !prompt.includes("large-report" + "x".repeat(140000) + "-end")) process.exit(2);
+console.log(JSON.stringify({structured_output:{passed:true,evidence:["received"],findings:[]}}));
+`, { mode: 0o700 });
+  const { input } = setup("codex", "claude");
+  input.request.execution.canonicalWorkspacePath = dir;
+  input.request.task = { acceptance: ["test"] };
+  input.result.summary = "large-report" + "x".repeat(140000) + "-end";
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath, claudeBinary: binary,
+    recordVerification: async () => {}, recordVerificationAttempts: async () => {}
+  });
+  const report = await deps.runClaudeReview({ ...input, integrity: { passed: true }, repository: { passed: true } });
+  assert.equal(report.passed, true);
+  assert.deepEqual(report.evidence, ["received"]);
+});
+
+test("Claude verifier spawn rejection persists a failed verdict without a retry", async () => {
+  const { input, deps } = setup("codex", "claude");
+  input.request.task = { acceptance: ["test"] };
+  let saved;
+  const production = createProductionBridgeVerificationDependencies({
+    codexBinary: process.execPath, claudeBinary: process.execPath,
+    recordVerification: async () => {}, recordVerificationAttempts: async () => {},
+    runProcess: async () => { throw new Error("spawn failed"); }
+  });
+  deps.runClaudeReview = production.runClaudeReview;
+  deps.persistVerification = async value => { saved = value; };
+  await runBridgeVerification(input, deps);
+  assert.equal(saved.verification.state, "failed");
+  assert.equal(saved.attempts.length, 1);
+  assert.deepEqual(saved.attempts[0].codex.evidence, ["Claude verifier process failed"]);
+});
+
 test("Claude verification requests a native schema and rejects invalid structured output", async () => {
   const { input } = setup("codex", "claude");
   input.request.task = { acceptance: ["test"] };

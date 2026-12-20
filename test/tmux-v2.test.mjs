@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildBridgeRequest } from "../scripts/lib/bridge-request.mjs";
-import { cancelTmuxClaudeWorker, launchTmuxClaudeWorker, inspectProcess } from "../scripts/lib/tmux-executor.mjs";
+import { cancelTmuxClaudeWorker, launchTmuxClaudeWorker, inspectProcess, isZombieOnlyGroup } from "../scripts/lib/tmux-executor.mjs";
 
 for (const family of ["claude", "codex"]) {
   test(`v2 ${family} dispatch binds its runner and short-lived exit`, async () => {
@@ -106,6 +106,39 @@ test("Codex inspection requires the recorded app-server to remain a direct child
     assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 4242 })).classification, "live");
     assert.equal((await inspectProcess(identity, { ...options, parentPid: () => 1 })).classification, "stale");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Codex inspection waits through the production TERM grace for an attributed timeout", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-codex-cleanup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const runtime = path.join(root, "runtime");
+  fs.mkdirSync(runtime);
+  const jobId = "ccb_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+  const identity = { jobId, executor: "tmux", tmuxSession: `ccb-${jobId.slice(4)}`,
+    paneId: "%3", panePid: 4242, workerPid: 4242, claudeSessionId: jobId };
+  const owner = { workerPid: identity.workerPid, claudeSessionId: jobId };
+  fs.writeFileSync(path.join(runtime, "identity.json"), JSON.stringify({ ...owner, codexPid: 5252 }));
+  const timer = setTimeout(() => {
+    fs.writeFileSync(path.join(runtime, "exit.json"), JSON.stringify({
+      ...owner, timedOut: true, treeTerminated: true, error: "timeout"
+    }));
+  }, 2100);
+  t.after(() => clearTimeout(timer));
+  const outcome = await inspectProcess(identity, {
+    jobDir: root, tmuxBinary: process.execPath, parentPid: () => null,
+    runCommand: () => ({ status: 0, stdout: `${identity.tmuxSession}\t%3\t4242`, stderr: "" })
+  });
+  assert.equal(outcome.classification, "dead");
+  assert.equal(outcome.exit.timedOut, true);
+});
+
+test("only a positively identified all-zombie process group can be treated as stopped", () => {
+  assert.equal(isZombieOnlyGroup(42, "  142 S\n 42 Z\n 42 Z+\n"), true);
+  for (const state of ["R", "S", "T", "D", "?", ""]) {
+    assert.equal(isZombieOnlyGroup(42, `42 Z\n42 ${state}\n`), false);
+  }
+  assert.equal(isZombieOnlyGroup(42, "142 Z\n"), false);
+  assert.equal(isZombieOnlyGroup(42, ""), false);
 });
 
 test("Codex cancellation accepts only an attributed cancellation with verified tree cleanup", async t => {

@@ -108,10 +108,28 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function processTreeAlive(pid) {
+// kill(-pgid, 0) also sees exited children waiting for PID 1 to reap them.
+// Missing, malformed or mixed evidence cannot attest a stopped group.
+export function isZombieOnlyGroup(pid, table) {
+  let found = false;
+  for (const row of table.trim().split("\n")) {
+    const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(row);
+    if (!match) return false;
+    if (Number(match[1]) !== pid) continue;
+    if (!match[2].startsWith("Z")) return false;
+    found = true;
+  }
+  return found;
+}
+
+function processTreeAlive(pid, checkZombies = false) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(process.platform === "win32" ? pid : -pid, 0);
+    if (checkZombies && process.platform === "linux") {
+      const table = spawnSync("/bin/ps", ["-eo", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
+      if (!table.error && table.status === 0 && isZombieOnlyGroup(pid, table.stdout)) return false;
+    }
     return true;
   } catch (error) {
     if (error?.code === "ESRCH") return false;
@@ -141,10 +159,18 @@ export async function forceTerminateProcessTree(pid, graceMilliseconds) {
       }
       const deadline = Date.now() + graceMilliseconds;
       while (processTreeAlive(pid) && Date.now() < deadline) await delay(20);
-      if (!processTreeAlive(pid)) return true;
+      if (!processTreeAlive(pid, true)) return true;
     }
   }
-  return !processTreeAlive(pid);
+  return !processTreeAlive(pid, true);
+}
+
+const DEFAULT_TIMEOUT_GRACE_MS = 2_000;
+
+function codexCleanupBudget(graceMs = DEFAULT_TIMEOUT_GRACE_MS) {
+  // Interrupt, TERM and KILL each have a grace period. Also allow for
+  // closing the protocol, checking the group and writing the exit receipt.
+  return 3 * graceMs + 3_000;
 }
 
 function defaultProcessCommand(pid) {
@@ -400,9 +426,9 @@ export async function inspectProcess(identity, options = {}) {
       return { classification: "live", paneId: pane.paneId, panePid: pane.panePid,
         workerPid: runner.workerPid, codexPid: runner.codexPid };
     }
-    // The direct server can exit before its remaining commands. Allow for
-    // both signal grace periods before expecting the verified receipt.
-    exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 1500);
+    // The direct server can exit before its remaining commands.
+    exit ??= await awaitAttributedExit(artifacts.exitFile, identity,
+      options.exitArtifactGraceMs ?? codexCleanupBudget(options.timeoutGraceMs));
     if (exit) return inspectExit(exit);
     return { classification: "stale", reason: "recorded Codex app-server is not a direct runner child" };
   }
@@ -492,7 +518,7 @@ export async function launchTmuxClaudeWorker(options) {
     ...(options.extensions !== undefined ? { extensions: options.extensions } : {}),
     workerCapabilityToken: options.workerCapabilityToken,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
-    timeoutGraceMs: options.timeoutGraceMs ?? 2_000,
+    timeoutGraceMs: options.timeoutGraceMs ?? DEFAULT_TIMEOUT_GRACE_MS,
     requirePermissionAttestation: true,
   };
   writePrivateFile(artifacts.specFile, `${JSON.stringify(spec, null, 2)}\n`);
@@ -649,7 +675,8 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     throw new Error("cancellation requires absolute cancelFile and exitFile runtime artifacts");
   }
   writePrivateFile(launch.artifacts.cancelFile, `${JSON.stringify({ reason, requestedAt: new Date().toISOString() })}\n`);
-  const deadline = Date.now() + (options.cancellationTimeoutMs ?? 5_000);
+  const deadline = Date.now() + (options.cancellationTimeoutMs ??
+    (codexWorker ? codexCleanupBudget(options.timeoutGraceMs) : 5_000));
   let receipt;
   let remaining;
   while (Date.now() < deadline) {

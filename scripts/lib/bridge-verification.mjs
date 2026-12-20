@@ -198,7 +198,9 @@ export async function runBridgeVerification(input, dependencies = {}) {
 
   for (let attempt = firstAttempt; attempt <= maxRepairs; attempt += 1) {
     await reportProgress(dependencies, "workspace-snapshot", attempt);
-    const afterWorkspace = await captureWorkspace(input.request.execution.canonicalWorkspacePath);
+    const afterWorkspace = v2 && dependencies.captureWorkerWorkspace
+      ? await dependencies.captureWorkerWorkspace(attempt)
+      : await captureWorkspace(input.request.execution.canonicalWorkspacePath);
     const workerIntegrity = analyzeBridgeWorkspaceIntegrity({
       before: input.beforeWorkspace,
       after: afterWorkspace,

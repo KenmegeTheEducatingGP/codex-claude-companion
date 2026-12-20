@@ -320,9 +320,8 @@ function writePrivateWorkspaceSnapshot(file, value) {
   fs.renameSync(temporary, file);
 }
 
-function writePrivateImmutableJson(file, value) {
-  const normalized = bridgeState.redactBridgeValue(value);
-  const serialized = `${JSON.stringify(normalized, null, 2)}\n`;
+function writePrivateImmutableJson(file, value, indent = 2) {
+  const serialized = `${JSON.stringify(value, null, indent)}\n`;
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   try {
     const fd = fs.openSync(file, "wx", 0o600);
@@ -336,7 +335,23 @@ function writePrivateImmutableJson(file, value) {
       throw new Error("immutable verification attempt evidence conflicts with existing artifact");
     }
   }
-  return normalized;
+  return value;
+}
+
+async function captureWorkerWorkspace(jobDir, jobId, attempt, capture) {
+  const file = path.join(jobDir, "runtime", `verification-worker-${attempt}.json`);
+  // Keep exact paths and fingerprints private, like verification-before.json.
+  // A retry must never promote files produced by the checks to worker edits.
+  if (!fs.existsSync(file)) {
+    const snapshot = await capture();
+    writePrivateImmutableJson(file, { schemaVersion: 1, jobId, attempt, snapshot }, 0);
+  }
+  const saved = JSON.parse(readBoundedPrivateFile(file, "worker workspace checkpoint"));
+  if (saved?.schemaVersion !== 1 || saved.jobId !== jobId || saved.attempt !== attempt ||
+      !Array.isArray(saved.snapshot?.entries)) {
+    throw new Error("worker workspace checkpoint is invalid");
+  }
+  return saved.snapshot;
 }
 
 function readPrivateVerificationAttempts(file, jobId) {
@@ -430,7 +445,8 @@ export function createBridgeRuntime(options = {}) {
         recordVerification: (jobId, verification) => coordination.recordVerification(jobId, verification),
         recordVerificationAttempts: (jobId, evidence) => {
           if (!durableJobDir) throw new Error(`Cannot persist verification attempts without a durable job directory for ${jobId}`);
-          return writePrivateImmutableJson(path.join(durableJobDir, "runtime", "verification-attempts.json"), evidence);
+          return writePrivateImmutableJson(path.join(durableJobDir, "runtime", "verification-attempts.json"),
+            bridgeState.redactBridgeValue(evidence));
         },
         ...(options.repairLifecycle
           ? {
@@ -683,7 +699,11 @@ export function createBridgeRuntime(options = {}) {
         beforeWorkspace,
         maxRepairs: input.maxRepairs ?? options.maxRepairs ?? 0,
         ...(resumeRepair ? { resumeRepair } : {})
-      }, verificationDependencies);
+      }, durableJobDir && immutableRequest.schemaVersion === 2 ? {
+        ...verificationDependencies,
+        captureWorkerWorkspace: attempt => captureWorkerWorkspace(durableJobDir, input.jobId, attempt,
+          () => verificationDependencies.captureWorkspace(immutableRequest.execution.canonicalWorkspacePath))
+      } : verificationDependencies);
       return Object.freeze({
         jobId: input.jobId,
         action: "verification",
