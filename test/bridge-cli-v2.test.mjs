@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { resolveCliRouting } from "../scripts/lib/bridge-cli-routing.mjs";
+import { handleBridgeCommand } from "../scripts/lib/bridge-cli.mjs";
+import {
+  appendBridgeEvent,
+  getBridgeBrokerAuthority,
+  readBridgeRequest,
+  resolveBridgeJobDir
+} from "../scripts/lib/bridge-state.mjs";
+import { readWaiterLease } from "../scripts/lib/bridge-messaging.mjs";
+import { readBridgeBrokerSpec } from "../scripts/lib/bridge-broker.mjs";
+
+const base = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cli-v2-"));
+process.env.CODEX_CLAUDE_CONFIG = path.join(base, "absent-config.json");
+delete process.env.CLAUDE_CONFIG_DIR;
+delete process.env.CODEX_HOME;
+const emptyEnv = { HOME: base, PATH: process.env.PATH };
+const configPath = path.join(base, "config.json");
+fs.writeFileSync(
+  configPath,
+  JSON.stringify({
+    schemaVersion: 1,
+    routing: { coding: { family: "claude", model: "routed", effort: "high" } }
+  })
+);
+
+test("routing keeps v1 by default and allows explicit flags to override config", async () => {
+  assert.equal((await resolveCliRouting({}, emptyEnv)).version, 1);
+  const r = await resolveCliRouting(
+    {
+      config: configPath,
+      "origin-family": "claude",
+      "worker-family": "codex",
+      "task-family": "coding",
+      model: "chosen"
+    },
+    emptyEnv
+  );
+  assert.equal(r.version, 2);
+  assert.equal(r.workerFamily, "codex");
+  assert.equal(r.model, "chosen");
+  assert.equal(r.profile, "host");
+  assert.equal(r.routing.source, "flag");
+});
+
+test("bad config and incompatible v1 flags fail before state creation", async () => {
+  const state = path.join(base, "not-created");
+  await assert.rejects(
+    handleBridgeCommand("delegate", [
+      "--config",
+      path.join(base, "missing"),
+      "--state-dir",
+      state,
+      "--prompt",
+      "work"
+    ]),
+    /config/i
+  );
+  assert.equal(fs.existsSync(state), false);
+  await assert.rejects(
+    resolveCliRouting({ "schema-version": "1", "worker-family": "codex" }, emptyEnv),
+    /v2 options/
+  );
+});
+
+for (const originFamily of ["codex", "claude"]) {
+  test(`delegate persists v2 ${originFamily} origin with opposite worker`, async () => {
+    const stateRoot = fs.mkdtempSync(path.join(base, `state-${originFamily}-`));
+    let output = "";
+    await handleBridgeCommand(
+      "delegate",
+      [
+        "--schema-version",
+        "2",
+        "--origin-family",
+        originFamily,
+        "--thread-id",
+        "00000000-0000-4000-8000-000000000001",
+        "--prompt",
+        "work",
+        "--verify-command",
+        '["true"]',
+        "--path",
+        base,
+        "--repo-root",
+        base,
+        "--state-dir",
+        stateRoot,
+        "--claude",
+        process.execPath,
+        "--codex",
+        process.execPath,
+        "--tmux",
+        process.execPath,
+        "--json"
+      ],
+      {
+        write: (text) => {
+          output += text;
+        },
+        spawnDetached: () => 4242
+      }
+    );
+    const jobId = JSON.parse(output).jobId;
+    const request = readBridgeRequest(jobId, { stateRoot });
+    const spec = readBridgeBrokerSpec(
+      path.join(resolveBridgeJobDir(jobId, { stateRoot }), "broker-spec.json")
+    );
+    assert.equal(JSON.parse(output).schemaVersion, 2);
+    assert.equal(JSON.parse(output).containment, "host settings");
+    assert.equal(request.schemaVersion, 2);
+    assert.equal(request.origin.family, originFamily);
+    assert.equal(request.worker.family, originFamily === "codex" ? "claude" : "codex");
+    assert.notEqual(request.worker.family, request.verification.family);
+    assert.equal(spec.schemaVersion, 2);
+    assert.deepEqual(spec.extensions, []);
+    assert.deepEqual(spec.workerEnv, {});
+    assert.equal(spec.liveOrigin, false);
+    let status = "";
+    await handleBridgeCommand(
+      "status",
+      [
+        jobId,
+        "--state-dir",
+        stateRoot,
+        "--thread-id",
+        request.origin.threadId,
+        "--origin-family",
+        originFamily,
+        "--json"
+      ],
+      {
+        write: (text) => {
+          status += text;
+        },
+        autoRecoveryGuarded: true
+      }
+    );
+    const observed = JSON.parse(status);
+    assert.equal(observed.jobId, jobId);
+    assert.equal(observed.schemaVersion, 2);
+    assert.equal(observed.workerFamily, request.worker.family);
+    assert.equal(Object.hasOwn(observed, "claudeSessionId"), false);
+  });
+}
+
+for (const originFamily of ["codex", "claude"]) {
+  for (const matches of [true, false]) {
+    test(`wait ${originFamily} ${matches ? "matching" : "different"} origin ${matches ? "holds" : "does not hold"} waiter lease`, async () => {
+      const stateRoot = fs.mkdtempSync(path.join(base, "wait-"));
+      let output = "";
+      const threadId = "00000000-0000-4000-8000-000000000001";
+      await handleBridgeCommand(
+        "delegate",
+        [
+          "--schema-version",
+          "2",
+          "--origin-family",
+          originFamily,
+          "--thread-id",
+          threadId,
+          "--prompt",
+          "work",
+          "--verify-command",
+          '["true"]',
+          "--path",
+          base,
+          "--repo-root",
+          base,
+          "--state-dir",
+          stateRoot,
+          "--claude",
+          process.execPath,
+          "--codex",
+          process.execPath,
+          "--tmux",
+          process.execPath,
+          "--json"
+        ],
+        {
+          write: (text) => {
+            output += text;
+          },
+          spawnDetached: () => 4242
+        }
+      );
+      const jobId = JSON.parse(output).jobId;
+      const spec = readBridgeBrokerSpec(
+        path.join(resolveBridgeJobDir(jobId, { stateRoot }), "broker-spec.json")
+      );
+      let leased = false;
+      const code = await handleBridgeCommand(
+        "wait",
+        [
+          jobId,
+          "--state-dir",
+          stateRoot,
+          "--thread-id",
+          matches ? threadId : "00000000-0000-4000-8000-000000000002",
+          "--origin-family",
+          originFamily,
+          "--json"
+        ],
+        {
+          autoRecoveryGuarded: true,
+          discoverBrokerPid: () => null,
+          write: () => {},
+          spawnDetached: () => {
+            leased = Boolean(
+              readWaiterLease(jobId, {
+                stateRoot,
+                brokerAuthority: getBridgeBrokerAuthority(jobId, { stateRoot })
+              })?.live
+            );
+            appendBridgeEvent(
+              jobId,
+              {
+                type: "question",
+                deduplicationKey: "wait-question",
+                payload: { questionId: "q", text: "Question?" }
+              },
+              { stateRoot, capabilityToken: spec.workerCapabilityToken }
+            );
+            return 4242;
+          }
+        }
+      );
+      assert.equal(code, 4);
+      assert.equal(leased, matches);
+    });
+  }
+}

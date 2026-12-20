@@ -7,12 +7,14 @@ import { createBridgeRuntime } from "./bridge-runtime.mjs";
 import { createProductionBridgeRepairLifecycle } from "./bridge-repair.mjs";
 import { readReceipt } from "./bridge-messaging.mjs";
 import * as bridgeState from "./bridge-state.mjs";
+import { toInternalRequest } from "./bridge-compat.mjs";
+import { reloadBridgeExtensions, checkResolvedModel, notifyExtensionObservers } from "./bridge-extensions.mjs";
 
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
 const CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 // The broker spec versions this release can run. A spec written by a newer
 // release is refused outright, so a downgrade can never misread it.
-const SUPPORTED_SPEC_VERSIONS = Object.freeze([1]);
+const SUPPORTED_SPEC_VERSIONS = Object.freeze([1, 2]);
 
 function privateRegularFile(file) {
   const stat = fs.lstatSync(file);
@@ -48,6 +50,19 @@ function validateSpec(spec) {
   if (!/^ccb_[0-9A-HJKMNP-TV-Z]{26}$/.test(spec.jobId ?? "")) throw new Error("broker spec has an invalid job id");
   if (typeof spec.prompt !== "string" || spec.prompt.length === 0) throw new Error("broker spec requires a durable prompt");
   if (!CAPABILITY_PATTERN.test(spec.workerCapabilityToken ?? "")) throw new Error("broker spec requires a job-bound worker capability");
+  if (spec.schemaVersion === 2) {
+    if (!Array.isArray(spec.extensions) || spec.extensions.length > 64 || spec.extensions.some((entry) =>
+      !entry || typeof entry !== "object" || Array.isArray(entry) ||
+      Object.keys(entry).sort().join(",") !== "name,path,sha256" ||
+      typeof entry.name !== "string" || !entry.name || typeof entry.path !== "string" || !path.isAbsolute(entry.path) ||
+      !/^[a-f0-9]{64}$/.test(entry.sha256 ?? ""))) throw new Error("broker spec extensions are invalid");
+    if (typeof spec.liveOrigin !== "boolean") throw new Error("broker spec liveOrigin must be boolean");
+    if (spec.workerEnv != null && (!spec.workerEnv || typeof spec.workerEnv !== "object" || Array.isArray(spec.workerEnv) ||
+      Object.entries(spec.workerEnv).some(([key, value]) => !["CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(key) ||
+        typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value)))) {
+      throw new Error("broker spec workerEnv must contain only absolute account home paths");
+    }
+  }
   for (const [key, value] of Object.entries({
     stateRoot: spec.stateRoot,
     jobDir: spec.jobDir,
@@ -117,6 +132,26 @@ function settledSnapshot(spec, stateApi) {
 export async function runBridgeBroker(specInput, options = {}) {
   const spec = validateSpec(structuredClone(specInput));
   const stateApi = options.stateApi ?? bridgeState;
+  let request = null;
+  if (typeof stateApi.readBridgeRequest === "function") {
+    const persistedRequest = await stateApi.readBridgeRequest(spec.jobId, { stateRoot: spec.stateRoot });
+    if (persistedRequest.schemaVersion !== spec.schemaVersion || persistedRequest.jobId !== spec.jobId) {
+      throw new Error("broker spec and durable request version or job id mismatch");
+    }
+    request = toInternalRequest(persistedRequest);
+  } else if (!options.createRuntime || spec.schemaVersion !== 1) {
+    throw new Error("broker requires durable request access");
+  }
+  let extensions = [];
+  if (spec.schemaVersion === 2) {
+    const loaded = await reloadBridgeExtensions(spec.extensions);
+    if (loaded.changed.length || loaded.extensions.some((entry, index) => entry.name !== spec.extensions[index].name)) {
+      throw new Error("broker extension drift detected");
+    }
+    extensions = loaded.extensions;
+    const decision = await checkResolvedModel(extensions, { family: request.worker.family, model: request.worker.model, phase: "recovery" });
+    if (!decision.ok) throw new Error(`broker model rejected: ${decision.reason}`);
+  }
   const sleep = options.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)));
   const now = options.now ?? (() => new Date());
   const intervalMs = Math.max(100, Math.min(10_000, spec.intervalMs ?? 500));
@@ -143,6 +178,9 @@ export async function runBridgeBroker(specInput, options = {}) {
   const runtime = (options.createRuntime ?? createBridgeRuntime)({
     stateOptions: { stateRoot: spec.stateRoot },
     codexBinary: spec.codexBinary,
+    claudeBinary: spec.claudeBinary,
+    extensions,
+    liveOrigin: spec.liveOrigin,
     verificationCommands: spec.verificationCommands ?? [],
     maxRepairs: spec.maxRepairs ?? 0,
     internalRepair: spec.internalRepair ?? null,
@@ -162,6 +200,9 @@ export async function runBridgeBroker(specInput, options = {}) {
       jobDir: spec.jobDir,
       tmuxBinary: spec.tmuxBinary,
       claudeBinary: spec.claudeBinary,
+      codexBinary: spec.codexBinary,
+      workerEnv: spec.workerEnv,
+      extensions: spec.extensions,
       nodeBinary: spec.nodeBinary,
       envBinary: spec.envBinary,
       workerCapabilityToken: spec.workerCapabilityToken,
@@ -185,6 +226,7 @@ export async function runBridgeBroker(specInput, options = {}) {
         executorOptions: { jobDir: spec.jobDir }
       });
       lastAction = outcome?.action ?? "unknown";
+      await notifyExtensionObservers(extensions, { jobId: spec.jobId, action: lastAction });
       consecutiveErrors = 0;
     } catch (caught) {
       error = safeError(caught);

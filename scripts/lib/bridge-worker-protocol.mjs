@@ -130,7 +130,8 @@ export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPat
   let terminal;
   let report;
   try {
-    terminal = parseStream(stdout, request.execution.claudeSessionId);
+    terminal = parseStream(stdout, request.schemaVersion === 2 ? (request.worker.family === "claude" ? request.execution.workerSessionId : exit?.workerSessionId) : request.execution.claudeSessionId);
+    if (request.schemaVersion === 2 && terminal.is_error !== false) throw new Error("worker terminal result does not attest success");
     report = parseReport(terminal.result);
   } catch (error) {
     if (/session identity mismatch/i.test(error.message) || /quota/i.test(error.message)) throw error;
@@ -147,17 +148,22 @@ export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPat
     });
   }
   const result = {
-    schemaVersion: 1,
+    schemaVersion: request.schemaVersion,
     jobId: request.jobId,
     status,
     ...report,
-    claudeSessionId: request.execution.claudeSessionId,
+    ...(request.schemaVersion === 2 ? { workerFamily: request.worker.family, workerSessionId: request.worker.family === "claude" ? request.execution.workerSessionId : (exit?.workerSessionId ?? null), plan: null } : { claudeSessionId: request.execution.claudeSessionId }),
     exitStatus: {
       code: Number.isInteger(exit?.code) ? exit.code : null,
       signal: typeof exit?.signal === "string" ? exit.signal : null
     },
     artifactPaths: normalizeArtifactPaths(artifactPaths)
   };
-  validateBridgeResultContract(result);
+  try {
+    validateBridgeResultContract(result);
+  } catch (error) {
+    Object.assign(result, failureReport(error), { status: cancelled ? "cancelled" : "failed" });
+    validateBridgeResultContract(result);
+  }
   return Object.freeze(result);
 }

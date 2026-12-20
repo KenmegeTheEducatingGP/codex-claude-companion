@@ -18,7 +18,7 @@ import { spawn } from "node:child_process";
 // them to 104 bytes.
 // Absolute even when the incoming TMPDIR is relative: children run with other working directories.
 const root = path.resolve(fs.mkdtempSync(path.join(os.tmpdir(), "cct-")));
-const env = { ...process.env, TMPDIR: root, TMP: root, TEMP: root };
+const env = { ...process.env, TMPDIR: root, TMP: root, TEMP: root, CODEX_CLAUDE_CONFIG: path.join(root, "absent-bridge-config.json") };
 
 function removeRoot() {
   try {

@@ -128,9 +128,9 @@ function acknowledgementConflict(messageId) {
 
 function validateAcknowledgement(value, options = {}) {
   const messageId = options.expectedMessage?.messageId ?? value?.messageId ?? "unknown";
-  if (!value || value.schemaVersion !== 1 || !JOB_PATTERN.test(value.jobId ?? "") ||
+  if (!value || ![1, 2].includes(value.schemaVersion) || !JOB_PATTERN.test(value.jobId ?? "") ||
       !MESSAGE_PATTERN.test(value.messageId ?? "") || value.state !== "observed" ||
-      !UUID_PATTERN.test(value.claudeSessionId ?? "") || value.observedEventType !== "user" ||
+      !(value.schemaVersion === 1 ? UUID_PATTERN.test(value.claudeSessionId ?? "") && value.observedEventType === "user" : typeof value.workerSessionId === "string" && value.workerSessionId.length > 0 && typeof value.turnId === "string" && value.turnId.length > 0 && value.observedEventType === "turn/steer") ||
       !Number.isFinite(Date.parse(value.observedAt)) ||
       !SHA256_PATTERN.test(value.contentSha256 ?? "")) {
     throw invalidAcknowledgement(messageId);
@@ -143,6 +143,7 @@ function validateAcknowledgement(value, options = {}) {
   if (options.claudeSessionId != null && value.claudeSessionId !== options.claudeSessionId) {
     throw acknowledgementConflict(messageId);
   }
+  if (options.workerSessionId != null && value.workerSessionId !== options.workerSessionId) throw acknowledgementConflict(messageId);
   return value;
 }
 
@@ -152,6 +153,7 @@ function sameAcknowledgementIdentity(left, right) {
     left.messageId === right.messageId &&
     left.state === right.state &&
     left.claudeSessionId === right.claudeSessionId &&
+    left.workerSessionId === right.workerSessionId && left.turnId === right.turnId &&
     left.observedEventType === right.observedEventType &&
     left.contentSha256 === right.contentSha256;
 }
@@ -207,7 +209,7 @@ function discardAckTemporary(paths, temporary, error) {
 
 function recoverBridgeInputAck(paths, options) {
   const expected = options.expectedMessage;
-  if (!expected || !options.claudeSessionId) return null;
+  if (!expected || !(options.claudeSessionId || options.workerSessionId)) return null;
   const finalFile = ackFile(paths, expected.messageId);
   const prefix = ackTemporaryPrefix(expected.messageId);
   const candidates = fs.readdirSync(paths.ackDir, { withFileTypes: true })
@@ -249,9 +251,9 @@ function recoverBridgeInputAck(paths, options) {
   return null;
 }
 
-function isAuthorized(message, events) {
-  return events.some((event) => event?.type === "codex_message" &&
-    event.sender === "codex" &&
+function isAuthorized(message, events, family = "codex") {
+  return events.some((event) => event?.type === `${family}_message` &&
+    event.sender === family &&
     event.jobId === message.jobId &&
     event.payload?.messageId === message.messageId &&
     event.payload?.contentSha256 === message.contentSha256);
@@ -267,7 +269,7 @@ function stagingAnchorFinalName(name) {
   return match?.[1] ?? null;
 }
 
-function recoverAuthorizedStagingAnchors(paths, jobId, events) {
+function recoverAuthorizedStagingAnchors(paths, jobId, events, family) {
   const recovered = new Map();
   const anchors = fs.readdirSync(paths.stagingDir, { withFileTypes: true })
     .filter((entry) => entry.isFile() && !entry.isSymbolicLink() && stagingAnchorFinalName(entry.name) !== null)
@@ -284,7 +286,7 @@ function recoverAuthorizedStagingAnchors(paths, jobId, events) {
       continue;
     }
     if (path.basename(inputFile(paths.stagingDir, message)) !== finalName ||
-        !isAuthorized(message, events)) {
+        !isAuthorized(message, events, family)) {
       continue;
     }
     const finalFile = path.join(paths.stagingDir, finalName);
@@ -464,10 +466,10 @@ export function discardStagedBridgeInput(jobDir, message) {
   return discardInputFile(inputFile(paths.stagingDir, message), message);
 }
 
-export function recoverAuthorizedBridgeInput(jobDir, jobId, events) {
+export function recoverAuthorizedBridgeInput(jobDir, jobId, events, family = "codex") {
   if (!Array.isArray(events)) throw new Error("bridge input recovery requires authoritative events");
   const paths = initializeBridgeInput(jobDir);
-  const recoveredAnchors = recoverAuthorizedStagingAnchors(paths, jobId, events);
+  const recoveredAnchors = recoverAuthorizedStagingAnchors(paths, jobId, events, family);
   const promoted = [];
   for (const entry of fs.readdirSync(paths.stagingDir, { withFileTypes: true })
     .filter((candidate) => candidate.isFile() && !candidate.isSymbolicLink() && candidate.name.endsWith(".json"))
@@ -479,7 +481,7 @@ export function recoverAuthorizedBridgeInput(jobDir, jobId, events) {
       if (error?.code === "ENOENT") continue;
       throw error;
     }
-    if (!isAuthorized(message, events)) continue;
+    if (!isAuthorized(message, events, family)) continue;
     commitBridgeInput(jobDir, message);
     const finalName = path.basename(inputFile(paths.stagingDir, message));
     if (!fs.existsSync(path.join(paths.stagingDir, finalName))) {
@@ -503,10 +505,10 @@ export function listPendingBridgeInput(jobDir, jobId, options = {}) {
         throw error;
       }
     })
-    .filter((message) => options.authorizedEvents == null || isAuthorized(message, options.authorizedEvents))
+    .filter((message) => options.authorizedEvents == null || isAuthorized(message, options.authorizedEvents, options.originFamily))
     .filter((message) => readBridgeInputAck(jobDir, message.messageId, {
       expectedMessage: message,
-      claudeSessionId: options.claudeSessionId
+      claudeSessionId: options.claudeSessionId, workerSessionId: options.workerSessionId
     }) === null);
 }
 
@@ -514,18 +516,18 @@ export function writeBridgeInputAck(jobDir, message, acknowledgement) {
   const paths = initializeBridgeInput(jobDir);
   validateMessage(message, message.jobId);
   const value = {
-    schemaVersion: 1,
+    schemaVersion: acknowledgement.workerSessionId ? 2 : 1,
     jobId: message.jobId,
     messageId: message.messageId,
     state: "observed",
-    claudeSessionId: acknowledgement.claudeSessionId,
+    ...(acknowledgement.workerSessionId ? { workerSessionId: acknowledgement.workerSessionId, turnId: acknowledgement.turnId } : { claudeSessionId: acknowledgement.claudeSessionId }),
     observedEventType: acknowledgement.observedEventType,
     observedAt: acknowledgement.observedAt ?? new Date().toISOString(),
     contentSha256: message.contentSha256
   };
   validateAcknowledgement(value, {
     expectedMessage: message,
-    claudeSessionId: acknowledgement.claudeSessionId
+    claudeSessionId: acknowledgement.claudeSessionId, workerSessionId: acknowledgement.workerSessionId
   });
   const file = ackFile(paths, message.messageId);
   const temporary = path.join(
@@ -547,7 +549,7 @@ export function writeBridgeInputAck(jobDir, message, acknowledgement) {
       if (error?.code !== "EEXIST" && error?.code !== "ENOENT") throw error;
       const existing = readValidatedAcknowledgement(file, {
         expectedMessage: message,
-        claudeSessionId: acknowledgement.claudeSessionId
+        claudeSessionId: acknowledgement.claudeSessionId, workerSessionId: acknowledgement.workerSessionId
       });
       if (!sameAcknowledgementIdentity(existing, value)) {
         throw acknowledgementConflict(message.messageId);

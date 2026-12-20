@@ -5,6 +5,8 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { parseArgs } from "./args.mjs";
+import { resolveCliRouting, resolveWorkerEnvironment } from "./bridge-cli-routing.mjs";
+import { describeBridgeExtensions, recordBridgeExtensions } from "./bridge-extensions.mjs";
 import { persistBridgeBrokerSpec } from "./bridge-broker.mjs";
 import { inspectBridgeRuntimeCompatibility } from "./bridge-runtime.mjs";
 import { buildBridgeRequest } from "./bridge-request.mjs";
@@ -269,10 +271,11 @@ export function startBroker(jobId, options, deps = {}) {
 function snapshot(jobId, options, { tolerateReceiptError = false } = {}) {
   const files = artifacts(jobId, options);
   const state = bridgeState.getBridgeJob(jobId, options);
+  const request = bridgeState.readBridgeRequest(jobId, options);
   const brokerAuthority = bridgeState.getBridgeBrokerAuthority(jobId, options);
   const events = bridgeState.readBridgeEvents(jobId, options);
   const answeredQuestionIds = new Set(events
-    .filter((event) => event.type === "codex_message" && event.payload.replyTo)
+    .filter((event) => event.type === `${request.origin.family ?? "codex"}_message` && event.payload.replyTo)
     .map((event) => event.payload.replyTo));
   const pendingQuestions = events
     .filter((event) => event.type === "question" && !answeredQuestionIds.has(event.payload.questionId))
@@ -293,15 +296,21 @@ function snapshot(jobId, options, { tolerateReceiptError = false } = {}) {
     if (!tolerateReceiptError) throw error;
     artifactErrors.push({ artifact: "delivery", message: diagnosticMessage(error) });
   }
+  const result = bridgeState.readBridgeResult(jobId, options);
   return {
-    schemaVersion: 1,
+    schemaVersion: request.schemaVersion,
     jobId,
     status: state.status,
     createdAt: state.createdAt,
     updatedAt: state.updatedAt,
     terminalAt: state.terminalAt,
     tmuxSession: state.dispatch?.tmuxSession ?? null,
-    claudeSessionId: state.dispatch?.claudeSessionId ?? null,
+    ...(request.schemaVersion === 1
+      ? { claudeSessionId: state.dispatch?.claudeSessionId ?? null }
+      : { workerFamily: request.worker.family,
+          workerSessionId: result?.workerSessionId ??
+            (state.dispatch ? readJson(path.join(files.jobDir, "runtime", "identity.json"))?.workerSessionId ??
+              request.execution.workerSessionId : null) }),
     cancellationRequested: Boolean(state.cancelRequestedAt),
     pendingQuestionCount: pendingQuestions.length,
     pendingQuestionId: nextQuestion?.questionId ?? null,
@@ -313,7 +322,7 @@ function snapshot(jobId, options, { tolerateReceiptError = false } = {}) {
     // inbox; the queue and its last error come from the durable delivery file.
     deliveryQueue: ["inbox", "inbox_claimed"].includes(delivery?.state) ? "inbox" : null,
     lastError: delivery && delivery.state !== "acknowledged" ? delivery.lastError ?? null : null,
-    result: bridgeState.readBridgeResult(jobId, options),
+    result,
     artifactErrors
   };
 }
@@ -366,11 +375,13 @@ function listBridgeJobIds(options) {
 }
 
 function originMatchesScope(origin, scope) {
-  return Boolean(origin?.codexThreadId && origin.codexThreadId === scope?.codexThreadId);
+  const a = origin?.family ? origin : { family: "codex", threadId: origin?.codexThreadId, accountHome: null };
+  const b = scope?.family ? scope : { family: "codex", threadId: scope?.codexThreadId, accountHome: null };
+  return Boolean(a.threadId && a.threadId === b.threadId && a.family === b.family && (a.accountHome ?? null) === (b.accountHome ?? null));
 }
 
 export function autoRecoverBridgeJobs(bridgeOptions, scope, deps = {}, excludedJobIds = new Set()) {
-  if (deps.autoRecoveryGuarded === true || process.env[AUTO_RECOVERY_GUARD] === "1" || !scope?.codexThreadId) {
+  if (deps.autoRecoveryGuarded === true || process.env[AUTO_RECOVERY_GUARD] === "1" || !(scope?.threadId ?? scope?.codexThreadId)) {
     return { inspected: 0, attempted: 0, started: 0, jobs: [], errors: [] };
   }
   const jobs = [];
@@ -472,12 +483,13 @@ async function writeToOrigin(delivery, step) {
 function queuedForThread(bridgeOptions, codexThreadId, namedJobIds = []) {
   const found = { origins: new Map(), jobIds: new Set() };
   if (!codexThreadId) return found;
+  const scope = typeof codexThreadId === "string" ? { codexThreadId } : codexThreadId;
   const coordination = originCoordination(bridgeOptions);
   const scanned = new Set([...namedJobIds, ...listBridgeJobIds(bridgeOptions).reverse().slice(0, AUTO_RECOVERY_SCAN_LIMIT)]);
   for (const jobId of scanned) {
     try {
       const { origin } = bridgeState.readBridgeRequest(jobId, bridgeOptions);
-      if (origin?.codexThreadId !== codexThreadId) continue;
+      if (!originMatchesScope(origin, scope)) continue;
       if (!["inbox", "inbox_claimed"].includes(coordination.readDelivery(jobId)?.state)) continue;
       found.origins.set(JSON.stringify(origin), origin);
       found.jobIds.add(jobId);
@@ -571,22 +583,23 @@ async function outputWithQueuedResults(payload, queued, json, write = writeStdou
 
 async function delegate(argv, deps) {
   const { options, positionals } = parse(argv, {
-    booleanOptions: ["json", "wait"],
-    valueOptions: ["path", "repo-root", "permitted-root", "profile", "agent", "agents-json", "agents-file", "model", "effort", "timeout", "accept", "verify-command", "thread-id", "turn-id", "prompt", "state-dir", "tmux", "claude", "codex", "interval", "max-repairs", "plugin-dir", "mcp-config", "add-dir", "setting-sources"],
+    booleanOptions: ["json", "wait", "live-origin"],
+    valueOptions: ["schema-version", "origin-family", "worker-family", "task-family", "config", "path", "repo-root", "permitted-root", "profile", "agent", "agents-json", "agents-file", "model", "effort", "timeout", "accept", "verify-command", "thread-id", "turn-id", "prompt", "state-dir", "tmux", "claude", "codex", "interval", "max-repairs", "plugin-dir", "mcp-config", "add-dir", "setting-sources"],
     repeatableValueOptions: ["accept", "verify-command", "plugin-dir", "mcp-config", "add-dir"]
   });
+  const routing = await resolveCliRouting(options);
   const configuredVerificationCommands = verificationCommands(options["verify-command"]);
   if (configuredVerificationCommands.length === 0) {
     throw usageError("delegate requires at least one origin-supplied --verify-command JSON argv array");
   }
-  const maxRepairs = boundedInteger(options["max-repairs"], 0, "max-repairs", { minimum: 0, maximum: 1 });
+  const maxRepairs = boundedInteger(options["max-repairs"], routing.maxRepairs ?? 0, "max-repairs", { minimum: 0, maximum: 1 });
   const cwd = fs.realpathSync(path.resolve(options.path ?? process.cwd()));
   const repoRoot = fs.realpathSync(path.resolve(options["repo-root"] ?? cwd));
   const permittedRoot = fs.realpathSync(path.resolve(options["permitted-root"] ?? repoRoot));
   const userPrompt = options.prompt ?? positionals.join(" ").trim();
   if (!userPrompt) throw usageError("delegate requires --prompt <text> or positional task text");
-  const codexThreadId = options["thread-id"] ?? process.env.CODEX_THREAD_ID;
-  if (!codexThreadId) throw usageError("delegate requires --thread-id or CODEX_THREAD_ID for durable result routing");
+  const codexThreadId = options["thread-id"] ?? (routing.originFamily === "claude" ? process.env.CLAUDE_SESSION_ID : process.env.CODEX_THREAD_ID);
+  if (!codexThreadId) throw usageError("delegate requires --thread-id or the origin session environment variable for durable result routing");
   const claudeBinary = resolveExecutable(options.claude ?? "claude");
   const tmuxBinary = resolveExecutable(options.tmux ?? "tmux");
   const codexBinary = resolveExecutable(options.codex ?? "codex");
@@ -597,9 +610,13 @@ async function delegate(argv, deps) {
     agent: options.agent,
     agents: options["agents-json"],
     agentsFile: options["agents-file"],
-    model: options.model ?? "opus",
-    effort: options.effort ?? "high",
-    profile: options.profile ?? "standard",
+    ...(routing.version === 2 ? {
+      schemaVersion: 2, originFamily: routing.originFamily, workerFamily: routing.workerFamily,
+      threadId: codexThreadId, turnId: options["turn-id"] ?? null,
+      taskFamily: options["task-family"], model: routing.model, effort: routing.effort,
+      profile: routing.profile, routing: routing.routing,
+      accountHome: (routing.originFamily === "claude" ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME) ?? null
+    } : { model: options.model ?? "opus", effort: options.effort ?? "high", profile: options.profile ?? "standard" }),
     executor: "tmux",
     workspace: "current",
     workspacePath: cwd,
@@ -611,7 +628,7 @@ async function delegate(argv, deps) {
     repoRoot,
     branch: metadata.branch,
     head: metadata.head,
-    resolvedRuntimeVersion: claudeVersion(claudeBinary, cwd),
+    resolvedRuntimeVersion: claudeVersion(routing.workerFamily === "codex" ? codexBinary : claudeBinary, cwd),
     promptFile: "runtime/prompt.txt",
     acceptance: accept,
     pluginDirs: options["plugin-dir"],
@@ -619,16 +636,18 @@ async function delegate(argv, deps) {
     addDirs: options["add-dir"],
     settingSources: options["setting-sources"]
   });
-  const bridgeOptions = stateOptions(options);
+  const workerEnv = routing.version === 2 ? await resolveWorkerEnvironment(routing.extensions, request) : {};
+  const bridgeOptions = { ...stateOptions(options), ...(routing.version === 2 ? { extensions: describeBridgeExtensions(routing.extensions) } : {}) };
   // A result queued for this thread is claimed when the output below is
   // written; until then recovery leaves its job alone instead of restarting its
   // broker, and a delegate that fails first leaves the result queued.
-  autoRecoverBridgeJobs(bridgeOptions, request.origin, deps, queuedForThread(bridgeOptions, codexThreadId).jobIds);
+  autoRecoverBridgeJobs(bridgeOptions, request.origin, deps, queuedForThread(bridgeOptions, request.origin).jobIds);
   const created = bridgeState.createBridgeJob(request, bridgeOptions);
   const files = artifacts(request.jobId, bridgeOptions);
   const prompt = buildBridgeWorkerPrompt({ request, userPrompt });
   persistBridgeBrokerSpec(files.brokerSpec, {
-    schemaVersion: 1,
+    schemaVersion: request.schemaVersion,
+    ...(routing.version === 2 ? { extensions: recordBridgeExtensions(routing.extensions), workerEnv, liveOrigin: Boolean(options["live-origin"] || options.wait) } : {}),
     jobId: request.jobId,
     stateRoot: bridgeState.resolveBridgeStateRoot(bridgeOptions),
     jobDir: files.jobDir,
@@ -648,13 +667,13 @@ async function delegate(argv, deps) {
   const broker = startBroker(request.jobId, bridgeOptions, deps);
   const delivery = createOriginDelivery();
   await writeToOrigin(delivery, async () => {
-    await claimOriginThreadQueue(bridgeOptions, codexThreadId, [], delivery);
+    await claimOriginThreadQueue(bridgeOptions, request.origin, [], delivery);
     await outputWithQueuedResults({
-      schemaVersion: 1,
+      schemaVersion: request.schemaVersion,
       jobId: request.jobId,
       status: "accepted",
       profile: request.execution.profile,
-      containment: request.execution.profile === "trusted-autonomous" ? "cooperative same-UID host trust; not a security sandbox" : "profile-enforced Claude permissions",
+      containment: request.execution.profile === "host" ? "host settings" : request.execution.profile === "trusted-autonomous" ? "cooperative same-UID host trust; not a security sandbox" : request.schemaVersion === 2 && request.worker.family === "codex" ? "profile-enforced Codex permissions" : "profile-enforced Claude permissions",
       tmuxSession: request.execution.tmuxSession,
       brokerPid: broker.pid,
       monitor: "detached durable broker",
@@ -662,7 +681,7 @@ async function delegate(argv, deps) {
     }, delivery.queued, options.json, deps.write);
   });
   if (options.wait) {
-    return waitForJob(request.jobId, bridgeOptions, { json: options.json, originCaller: true, threadId: codexThreadId }, deps);
+    return waitForJob(request.jobId, bridgeOptions, { json: options.json, originCaller: true, threadId: request.origin }, deps);
   }
   return 0;
 }
@@ -769,7 +788,7 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
   if (command === "delegate") return delegate(argv, deps);
   const { options, positionals } = parse(argv, {
     booleanOptions: ["json", "stderr", "broker", "exec", "wait", "follow", "all", "apply"],
-    valueOptions: ["state-dir", "timeout", "reason", "lines", "message", "poll-interval", "question-id", "older-than-days", "limit"]
+    valueOptions: ["thread-id", "origin-family", "state-dir", "timeout", "reason", "lines", "message", "poll-interval", "question-id", "older-than-days", "limit"]
   });
   const bridgeOptions = stateOptions(options);
   let originCaller = false;
@@ -781,18 +800,20 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     if (targetJobId) {
       try { targetOrigin = bridgeState.readBridgeRequest(targetJobId, bridgeOptions).origin; } catch {}
     }
-    callerThreadId = deps.codexThreadId ?? process.env.CODEX_THREAD_ID ?? null;
+    const family = options["origin-family"] ?? targetOrigin?.family ?? "codex";
+    const threadId = options["thread-id"] ?? (family === "claude" ? process.env.CLAUDE_SESSION_ID : deps.codexThreadId ?? process.env.CODEX_THREAD_ID) ?? null;
+    callerThreadId = targetOrigin?.family ? { family, threadId, accountHome: (family === "claude" ? process.env.CLAUDE_CONFIG_DIR : process.env.CODEX_HOME) ?? null } : threadId;
     // The caller is the job's origin when its Codex thread is the one that
     // delegated the job. Its wait and status print the thread's queued results
     // in their own output, claiming them only when they write it. Until then
     // recovery leaves those jobs alone, so a result delivered here restarts no
     // broker, and a command that ends first leaves the results queued.
-    originCaller = Boolean(callerThreadId) && targetOrigin?.codexThreadId === callerThreadId;
+    originCaller = originMatchesScope(targetOrigin, typeof callerThreadId === "string" ? { codexThreadId: callerThreadId } : callerThreadId);
     const excluded = originCaller && (command === "wait" || command === "status")
       ? new Set(queuedForThread(bridgeOptions, callerThreadId, targetJobId ? [targetJobId] : []).jobIds)
       : new Set();
     let scope = deps.codexOrigin ?? targetOrigin;
-    if (!scope && callerThreadId) scope = { codexThreadId: callerThreadId };
+    if (!scope && callerThreadId) scope = typeof callerThreadId === "string" ? { codexThreadId: callerThreadId } : callerThreadId;
     const commandStartsTarget = new Set(["wait", "cancel", "send"]);
     if (targetJobId && commandStartsTarget.has(command)) excluded.add(targetJobId);
     autoRecoverBridgeJobs(bridgeOptions, scope, deps, excluded);
@@ -980,6 +1001,8 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     }
     const suppliedContent = options.message ?? positionals.slice(1).join(" ").trim();
     const content = questionId ? `[Answer to Claude question ${questionId}]\n${suppliedContent}` : suppliedContent;
+    const request = bridgeState.readBridgeRequest(jobId, bridgeOptions);
+    const originFamily = request.schemaVersion === 2 ? request.origin.family : "codex";
     const authority = bridgeState.getBridgeBrokerAuthority(jobId, bridgeOptions);
     const jobDir = artifacts(jobId, bridgeOptions).jobDir;
     const message = stageBridgeInput(jobDir, jobId, content);
@@ -994,8 +1017,8 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
       let authorized = false;
       try {
         authorized = bridgeState.readBridgeEvents(jobId, bridgeOptions).some((event) =>
-          event.type === "codex_message" &&
-          event.sender === "codex" &&
+          event.type === `${originFamily}_message` &&
+          event.sender === originFamily &&
           event.payload.messageId === message.messageId &&
           event.payload.contentSha256 === message.contentSha256
         );
@@ -1009,28 +1032,34 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     }
     commitBridgeInput(jobDir, message);
     startBroker(jobId, bridgeOptions, deps);
-    const acknowledgementOptions = {
-      expectedMessage: message,
-      claudeSessionId: state.dispatch?.claudeSessionId
+    const readAcknowledgement = () => {
+      const identity = request.schemaVersion === 2 && request.worker.family === "codex"
+        ? readJson(path.join(jobDir, "runtime", "identity.json")) : null;
+      return readBridgeInputAck(jobDir, message.messageId, {
+        expectedMessage: message,
+        ...(request.schemaVersion === 2 && request.worker.family === "codex"
+          ? { workerSessionId: identity?.workerSessionId ?? undefined }
+          : { claudeSessionId: state.dispatch?.claudeSessionId })
+      });
     };
-    let acknowledgement = readBridgeInputAck(jobDir, message.messageId, acknowledgementOptions);
+    let acknowledgement = readAcknowledgement();
     if (options.wait) {
       const deadline = Date.now() + integer(options.timeout, 60, "timeout") * 1_000;
       while (!acknowledgement && Date.now() < deadline) {
         const current = bridgeState.getBridgeJob(jobId, bridgeOptions);
         if (TERMINAL.has(current.status)) break;
         await (deps.sleep ?? ((milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))))(50);
-        acknowledgement = readBridgeInputAck(jobDir, message.messageId, acknowledgementOptions);
+        acknowledgement = readAcknowledgement();
       }
       if (!acknowledgement) throw new Error(`Bridge input ${message.messageId} was not replay-acknowledged before timeout or worker exit`);
     }
     await output({
-      schemaVersion: 1,
+      schemaVersion: request.schemaVersion,
       jobId,
       status: acknowledgement ? "observed" : "queued",
       messageId: message.messageId,
-      claudeSessionId: acknowledgement?.claudeSessionId ?? state.dispatch?.claudeSessionId ?? null,
-      acknowledgement: acknowledgement ? "Claude replayed the user event in the authoritative session" : "pending"
+      ...(request.schemaVersion === 2 ? { workerSessionId: acknowledgement?.workerSessionId ?? (request.worker.family === "claude" ? state.dispatch?.claudeSessionId : readJson(path.join(jobDir, "runtime", "identity.json"))?.workerSessionId) ?? null } : { claudeSessionId: acknowledgement?.claudeSessionId ?? state.dispatch?.claudeSessionId ?? null }),
+      acknowledgement: acknowledgement ? (request.worker.family === "codex" ? "Codex accepted steering for the expected turn" : "Claude replayed the user event in the authoritative session") : "pending"
     }, options.json, deps.write);
     return 0;
   }

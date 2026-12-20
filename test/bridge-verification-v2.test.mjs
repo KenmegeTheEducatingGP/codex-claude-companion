@@ -1,0 +1,189 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { runBridgeVerification } from "../scripts/lib/bridge-verification.mjs";
+import { createProductionBridgeVerificationDependencies } from "../scripts/lib/bridge-production-verifier.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { validateBridgeReceiptContract } from "../scripts/lib/bridge-contracts.mjs";
+
+const snapshot = { entries: [] };
+function setup(worker, verifier) {
+  const input = {
+    request: {
+      schemaVersion: 2,
+      jobId: "job",
+      worker: { family: worker },
+      verification: { family: verifier, profile: "host" },
+      execution: { canonicalWorkspacePath: "/tmp" }
+    },
+    result: { status: "completed", filesChanged: [] },
+    receipt: { workerState: "completed", verification: { state: "pending" } },
+    beforeWorkspace: snapshot
+  };
+  const deps = {
+    captureWorkspace: async () => snapshot,
+    runRepositoryChecks: async () => ({ passed: true, evidence: ["checks"] }),
+    runCodexReview: async () => ({ passed: true, evidence: ["codex"] }),
+    runClaudeReview: async () => ({ passed: true, evidence: ["claude"] }),
+    persistVerification: async ({ verification }) => {
+      const effective = {
+        sandbox: null,
+        approvalPolicy: null,
+        permissionMode: null,
+        model: null,
+        effort: null
+      };
+      validateBridgeReceiptContract({
+        schemaVersion: 2,
+        jobId: "ccb_01J00000000000000000000000",
+        createdAt: "2026-07-18T12:00:00Z",
+        workerState: "completed",
+        workerError: null,
+        worker: { family: worker, effective },
+        delivery: {
+          state: "pending",
+          route: null,
+          attempts: 0,
+          deliveredAt: null,
+          acknowledgedAt: null,
+          lastError: null
+        },
+        verification,
+        profile: "host",
+        ...(worker === "claude" ? { effectiveWorkerArgs: [] } : { effectiveWorkerParams: {} }),
+        routing: { source: "host", reason: "host" },
+        quota: [],
+        extensions: [],
+        continuesJobId: null,
+        repairs: []
+      });
+    }
+  };
+  return { input, deps };
+}
+for (const [worker, verifier] of [
+  ["claude", "codex"],
+  ["codex", "claude"]
+]) {
+  test(`v2 ${worker} uses ${verifier}`, async () => {
+    const { input, deps } = setup(worker, verifier);
+    const value = await runBridgeVerification(input, deps);
+    assert.equal(value.verification.state, "passed");
+    assert.ok(value.verification.evidence.includes(`verifier:${verifier}`));
+    assert.equal(value.verification.verifierFamily, verifier);
+    assert.deepEqual(value.verification.integrity, { mutated: false });
+    assert.deepEqual(value.verification.effective, {
+      sandbox: null,
+      approvalPolicy: null,
+      permissionMode: null,
+      model: null,
+      effort: null
+    });
+  });
+}
+test("v2 rejects same-family verification", async () => {
+  const { input, deps } = setup("codex", "codex");
+  await assert.rejects(runBridgeVerification(input, deps), /cross-family/);
+});
+
+test("failed repair persists a compliant v2 verification", async () => {
+  const { input, deps } = setup("codex", "claude");
+  input.maxRepairs = 1;
+  deps.runClaudeReview = async () => ({ passed: false, evidence: ["failed"] });
+  deps.dispatchRepair = async () => ({ jobId: "repair" });
+  deps.awaitRepair = async () => ({ status: "failed" });
+  const value = await runBridgeVerification(input, deps);
+  assert.equal(value.verification.state, "failed");
+  assert.deepEqual(value.verification.integrity, { mutated: false });
+});
+
+test("resumed failed repair preserves verifier mutation in receipt", async () => {
+  const { input, deps } = setup("claude", "codex");
+  input.maxRepairs = 1;
+  input.resumeRepair = {
+    repair: { attempt: 1, jobId: "repair" },
+    outcome: { status: "failed" },
+    failedAttempt: {
+      attempt: 0,
+      passed: false,
+      repository: { evidence: ["checks"] },
+      codex: { source: "codex", evidence: ["review"] },
+      integrity: { changedPaths: [], unexpectedChanges: [], overlapWithPreexistingDirty: [] },
+      verifierIntegrity: { passed: false }
+    }
+  };
+  deps.dispatchRepair = async () => {
+    throw new Error("unexpected dispatch");
+  };
+  deps.awaitRepair = async () => {
+    throw new Error("unexpected wait");
+  };
+  const value = await runBridgeVerification(input, deps);
+  assert.deepEqual(value.verification.integrity, { mutated: true });
+});
+test("v2 rejects workspace mutation during verification", async () => {
+  const { input, deps } = setup("codex", "claude");
+  let count = 0;
+  deps.captureWorkspace = async () =>
+    ++count === 1 ? snapshot : { entries: [{ path: "changed", fingerprint: "a" }] };
+  const value = await runBridgeVerification(input, deps);
+  assert.equal(value.verification.state, "failed");
+  assert.deepEqual(value.verification.integrity, { mutated: true });
+});
+
+for (const family of ["codex", "claude"]) {
+  for (const mode of ["success", "invalid", "nonzero"]) {
+    test(`fake ${family} verifier ${mode}`, async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-fake-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const binary = path.join(dir, "fake");
+      const code = `#!${process.execPath}\nconst fs=require('fs'); const args=process.argv.slice(2); if (${JSON.stringify(mode)} === 'nonzero') process.exit(2); const report=${JSON.stringify(mode)} === 'invalid' ? '{bad' : JSON.stringify({passed:true,evidence:['independent'],findings:[]}); if (${JSON.stringify(family)} === 'codex') fs.writeFileSync(args[args.indexOf('--output-last-message')+1],report); else process.stdout.write(JSON.stringify({result:report,is_error:false}));\n`;
+      fs.writeFileSync(binary, code, { mode: 0o700 });
+      const deps = createProductionBridgeVerificationDependencies({
+        codexBinary: binary,
+        claudeBinary: binary,
+        recordVerification: async () => {},
+        recordVerificationAttempts: async () => {}
+      });
+      const { input } = setup(family === "codex" ? "claude" : "codex", family);
+      input.request.execution.canonicalWorkspacePath = dir;
+      input.request.task = { acceptance: ["test"] };
+      const report = await deps[family === "codex" ? "runCodexReview" : "runClaudeReview"]({
+        request: input.request,
+        result: input.result,
+        integrity: { changedPaths: [], unexpectedChanges: [], reportedButUnchanged: [], passed: true },
+        repository: { passed: true, evidence: ["ok"] },
+        attempt: 0
+      });
+      assert.equal(report.passed, mode === "success");
+      assert.ok(report.evidence.length);
+    });
+  }
+}
+
+test("failed extension gate fails repository verification", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-gate-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir]);
+  const binary = path.join(dir, "gate");
+  fs.writeFileSync(binary, `#!${process.execPath}\nprocess.exit(3);\n`, { mode: 0o700 });
+  const deps = createProductionBridgeVerificationDependencies({
+    codexBinary: binary,
+    recordVerification: async () => {},
+    recordVerificationAttempts: async () => {},
+    verificationCommands: [[process.execPath, "-e", "void 0"]],
+    extensions: [
+      {
+        name: "fake",
+        hooks: { gates: async () => [{ name: "fail", argv: [binary], cwd: dir, timeoutSeconds: 5 }] }
+      }
+    ]
+  });
+  const { input } = setup("claude", "codex");
+  input.request.execution.canonicalWorkspacePath = dir;
+  const result = await deps.runRepositoryChecks({ request: input.request, result: input.result });
+  assert.equal(result.passed, false);
+  assert.ok(result.evidence.some((line) => line.includes("extension:fake:fail exit=3")));
+});

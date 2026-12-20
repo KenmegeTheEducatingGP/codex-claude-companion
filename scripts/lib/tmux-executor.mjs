@@ -17,6 +17,28 @@ const ENV_ALLOWLIST = new Set([
   "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
 ]);
 const RUNNER_PATH = fileURLToPath(new URL("./claude-runner.mjs", import.meta.url));
+const CODEX_RUNNER_PATH = fileURLToPath(new URL("./codex-runner.mjs", import.meta.url));
+
+function dispatchSessionId(request) {
+  return request.execution.claudeSessionId ?? request.execution.workerSessionId ?? request.jobId;
+}
+
+function workerEnvironment(options, family) {
+  const extra = options.workerEnv ?? {};
+  const allowed = family === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
+  if (!extra || typeof extra !== "object" || Array.isArray(extra) ||
+      Object.entries(extra).some(([key, value]) => key !== allowed || typeof value !== "string" ||
+        value.length > 4096 || !path.isAbsolute(value))) {
+    throw new Error("workerEnv must contain only the worker family's absolute account home path");
+  }
+  const env = buildMinimalWorkerEnv(options.environment ?? process.env);
+  if (family === "codex") {
+    delete env.CLAUDE_CONFIG_DIR;
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete env.ANTHROPIC_API_KEY;
+  }
+  return { ...env, ...extra };
+}
 
 export function deriveTmuxSessionName(jobId) {
   if (!JOB_ID_PATTERN.test(jobId ?? "")) throw new Error("Invalid bridge job id for tmux session identity");
@@ -194,10 +216,13 @@ function queryExactPane(tmuxBinary, socketName, session, runCommand) {
   // disappeared between lookup and formatting. A real pane always supplies
   // all three requested values, so the empty response is an attributable
   // missing-session observation rather than an identity mismatch.
-  if (result.stdout.trim() === "" && result.stderr.trim() === "") {
+  if (["", "__"].includes(result.stdout.trim()) && result.stderr.trim() === "") {
     return { classification: "missing" };
   }
-  const [actualSession, paneId, panePidText, ...extra] = result.stdout.trim().split("\t");
+  // Some tmux builds escape tabs as underscores. Derived session names
+  // cannot contain underscores, and the pane ID and PID are numeric.
+  const line = result.stdout.trim();
+  const [actualSession, paneId, panePidText, ...extra] = line.split(line.includes("\t") ? "\t" : "_");
   const panePid = Number(panePidText);
   if (extra.length > 0 || actualSession !== session || !/^%[0-9]+$/.test(paneId ?? "") ||
       !Number.isInteger(panePid) || panePid <= 0) {
@@ -248,7 +273,7 @@ export async function discover(jobId, currentSnapshot, options = {}) {
   const pane = queryExactPane(tmuxBinary, options.tmuxSocketName, session, runCommand);
   if (pane.classification === "missing") return [];
   if (pane.classification !== "live" || pane.panePid !== runner.workerPid ||
-      runner.claudeSessionId !== request.execution.claudeSessionId) {
+      runner.claudeSessionId !== dispatchSessionId(request)) {
     return [];
   }
   const identity = {
@@ -376,10 +401,12 @@ export async function launchTmuxClaudeWorker(options) {
     throw new Error(`request tmux session must equal derived session ${session}`);
   }
   const tmuxBinary = verifiedBinary(options.tmuxBinary, "tmux");
-  const claudeBinary = verifiedBinary(options.claudeBinary, "claude");
+  const family = request.worker?.family === "codex" ? "codex" : "claude";
+  const workerBinary = verifiedBinary(family === "codex" ? options.codexBinary : options.claudeBinary, family);
   const nodeBinary = verifiedBinary(options.nodeBinary ?? process.execPath, "node");
   const envBinary = verifiedBinary(options.envBinary ?? "/usr/bin/env", "env");
-  const runnerPath = fs.realpathSync(options.runnerPath ?? RUNNER_PATH);
+  const runnerPath = fs.realpathSync(options.runnerPath ?? (family === "codex" ? CODEX_RUNNER_PATH : RUNNER_PATH));
+  const environment = workerEnvironment(options, family);
   const jobDir = assertPrivateDirectory(options.jobDir);
   const runtimeDir = path.join(jobDir, "runtime");
   const runCommand = options.runCommand ?? defaultRunCommand;
@@ -413,11 +440,12 @@ export async function launchTmuxClaudeWorker(options) {
   };
   writePrivateFile(artifacts.requestFile, `${JSON.stringify(request, null, 2)}\n`);
   writePrivateFile(artifacts.promptFile, prompt);
-  writePrivateFile(artifacts.environmentFile, `${JSON.stringify(buildMinimalWorkerEnv(options.environment ?? process.env))}\n`);
+  writePrivateFile(artifacts.environmentFile, `${JSON.stringify(environment)}\n`);
   for (const file of [artifacts.stdoutFile, artifacts.stderrFile]) writePrivateFile(file, "");
   const spec = {
     ...artifacts,
-    claudeBinary,
+    ...(family === "codex" ? { codexBinary: workerBinary } : { claudeBinary: workerBinary }),
+    ...(options.extensions !== undefined ? { extensions: options.extensions } : {}),
     workerCapabilityToken: options.workerCapabilityToken,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
     timeoutGraceMs: options.timeoutGraceMs ?? 2_000,
@@ -432,7 +460,7 @@ export async function launchTmuxClaudeWorker(options) {
   let created;
   try {
     created = runCommand(tmuxBinary, tmuxArgs(socketName, [
-      "new-session", "-d", "-s", session, "-c", request.execution.canonicalWorkspacePath, command
+      "new-session", "-d", "-P", "-F", "#{session_name}_#{pane_id}_#{pane_pid}", "-s", session, "-c", request.execution.canonicalWorkspacePath, command
     ]));
   } catch (error) {
     unlinkIfPresent(artifacts.environmentFile);
@@ -449,7 +477,11 @@ export async function launchTmuxClaudeWorker(options) {
     identity = readJsonIfPresent(artifacts.identityFile);
     if (identity?.permissionVerification === "verified" || identity?.permissionVerification === "mismatch") break;
     const alive = runCommand(tmuxBinary, tmuxArgs(socketName, ["has-session", "-t", target]));
-    if (alive.status !== 0) break;
+    if (alive.status !== 0) {
+      // The runner can attest and exit while the session query is in flight.
+      identity = readJsonIfPresent(artifacts.identityFile);
+      break;
+    }
     await delay(25);
   }
   if (!identity || !Number.isInteger(identity.workerPid) || identity.workerPid <= 0 ||
@@ -461,12 +493,23 @@ export async function launchTmuxClaudeWorker(options) {
       : "runtime permission attestation was not verified";
     throw new Error(`tmux worker did not publish a verified identity before dispatch: ${session} (${detail})`);
   }
-  const pane = queryExactPane(tmuxBinary, socketName, session, runCommand);
+  let pane = queryExactPane(tmuxBinary, socketName, session, runCommand);
+  // A fast worker can finish before the first pane query. Bind its durable
+  // exit to the pane identity printed by tmux at creation, never infer a PID.
+  if (pane.classification === "missing") {
+    const [createdSession, paneId, panePidText, ...extra] = String(created.stdout ?? "").trim().split("_");
+    const panePid = Number(panePidText);
+    const exit = attributedExit(readJsonIfPresent(artifacts.exitFile), identity);
+    if (!extra.length && createdSession === session && /^%[0-9]+$/.test(paneId ?? "") &&
+        Number.isInteger(panePid) && panePid > 0 && panePid === identity.workerPid && exit) {
+      pane = { classification: "live", paneId, panePid };
+    }
+  }
   if (pane.classification !== "live" || pane.panePid !== identity.workerPid ||
-      identity.claudeSessionId !== request.execution.claudeSessionId) {
+      identity.claudeSessionId !== dispatchSessionId(request)) {
     runCommand(tmuxBinary, tmuxArgs(socketName, ["kill-session", "-t", target]));
     unlinkIfPresent(artifacts.environmentFile);
-    throw new Error(`tmux worker identity mismatch before dispatch: ${session}`);
+    throw new Error(`tmux worker identity mismatch before dispatch: ${session} (pane=${pane.classification}, panePid=${pane.panePid}, runnerPid=${identity.workerPid}, launch=${JSON.stringify(created.stdout?.trim())})`);
   }
 
   const dispatchIdentity = {

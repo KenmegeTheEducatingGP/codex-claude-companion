@@ -5,6 +5,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { runCommandCapture } from "./process.mjs";
 import { redact } from "./redact.mjs";
+import { collectExtensionGates } from "./bridge-extensions.mjs";
+import { resolveFamilyProfile } from "./bridge-policy.mjs";
 
 // The verifier subprocess inherits only this explicit allowlist of infrastructure
 // variables. An allowlist (rather than a secret-name denylist) guarantees that no
@@ -250,8 +252,12 @@ async function codexReview(codexBinary, { request, result, integrity, repository
     : null;
   heartbeat?.unref();
   try {
+    const params = request.schemaVersion === 2 ? resolveFamilyProfile(request.verification.profile, "codex").workerParams : { sandbox: "read-only" };
+    const profileArgs = [...(params.sandbox ? ["--sandbox", params.sandbox] : []), ...(params.approvalPolicy ? ["-c", `approval_policy=${JSON.stringify(params.approvalPolicy)}`] : [])];
+    const env = verifierEnvironment();
+    if (request.origin?.family === "codex" && request.origin.accountHome) env.CODEX_HOME = request.origin.accountHome;
     const outcome = await (options.runProcess ?? runCommandCapture)(codexBinary, [
-      "exec", "--ephemeral", "--sandbox", "read-only", "--cd",
+      "exec", "--ephemeral", ...profileArgs, "--cd",
       request.execution.canonicalWorkspacePath, "--output-schema", schemaFile,
       "--output-last-message", outputFile, "-"
     ], {
@@ -259,7 +265,7 @@ async function codexReview(codexBinary, { request, result, integrity, repository
       inputData: prompt,
       timeout: options.timeoutMs,
       maxBuffer: 16 * 1024 * 1024,
-      env: verifierEnvironment()
+      env
     });
     if (outcome.error || outcome.status !== 0 || !fs.existsSync(outputFile)) {
       return {
@@ -278,20 +284,43 @@ async function codexReview(codexBinary, { request, result, integrity, repository
         findings: [String(error?.message ?? error).slice(0, 1_000)]
       };
     }
-    const evidence = Array.isArray(parsed.evidence) && parsed.evidence.length > 0 &&
-      parsed.evidence.every((entry) => typeof entry === "string")
+    const evidence = Array.isArray(parsed?.evidence) && parsed.evidence.length > 0 &&
+      parsed.evidence.every((entry) => typeof entry === "string" && entry.trim())
       ? parsed.evidence
       : null;
+    const valid = parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.passed === "boolean" && Array.isArray(parsed.findings) && parsed.findings.every((item) => typeof item === "string") && Object.keys(parsed).every((key) => ["passed", "evidence", "findings"].includes(key));
     return {
       // The handed schema requires a non-empty evidence array (minItems: 1). A
       // pass claim without that evidence cannot be substantiated, so fail closed.
-      passed: parsed.passed === true && evidence !== null,
+      passed: valid && parsed.passed === true && evidence !== null,
       evidence: evidence ?? ["Codex verifier returned invalid evidence"],
-      findings: Array.isArray(parsed.findings) ? parsed.findings : []
+      findings: Array.isArray(parsed?.findings) ? parsed.findings : []
     };
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+async function claudeReview(binary, input, options) {
+  if (typeof binary !== "string" || !path.isAbsolute(binary)) return { passed: false, evidence: ["Claude verifier unavailable"], findings: [] };
+  const { request } = input;
+  const profile = resolveFamilyProfile(request.verification.profile, "claude");
+  const env = verifierEnvironment();
+  if (request.origin?.family === "claude" && request.origin.accountHome) env.CLAUDE_CONFIG_DIR = request.origin.accountHome;
+  const prompt = codexVerifierPrompt(input).replace("Claude implementation worker", "Codex implementation worker") + '\nReturn only JSON with boolean passed, nonempty string array evidence, and string array findings.';
+  const outcome = await (options.runProcess ?? runCommandCapture)(binary, ["-p", "--output-format", "json", ...profile.workerArgs, prompt], {
+    cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, env
+  });
+  if (outcome.error || outcome.status !== 0) return { passed: false, evidence: ["Claude verifier process failed"], findings: [processDiagnostics(outcome)] };
+  try {
+    const envelope = JSON.parse(outcome.stdout);
+    if (envelope.is_error === true || typeof envelope.result !== "string") throw new Error("invalid Claude response");
+    const report = JSON.parse(envelope.result);
+    if (!report || Array.isArray(report) || typeof report !== "object" || typeof report.passed !== "boolean" || !Array.isArray(report.evidence) || !report.evidence.length || !report.evidence.every((item) => typeof item === "string" && item.trim()) || !Array.isArray(report.findings) || !report.findings.every((item) => typeof item === "string") || Object.keys(report).some((key) => !["passed", "evidence", "findings"].includes(key))) throw new Error("invalid verifier report");
+    return report;
+  } catch (error) {
+    return { passed: false, evidence: ["Claude verifier returned invalid JSON or report"], findings: [String(error.message)] };
   }
 }
 
@@ -326,15 +355,24 @@ export function createProductionBridgeVerificationDependencies(options) {
   }
   return Object.freeze({
     captureWorkspace: captureGitWorkspace,
-    runRepositoryChecks: (input) => runProductionRepositoryChecks(input, {
-      verificationCommands: options.verificationCommands ?? []
-    }),
+    runRepositoryChecks: async (input) => {
+      const repository = runProductionRepositoryChecks(input, { verificationCommands: options.verificationCommands ?? [] });
+      if (input.request.schemaVersion !== 2) return repository;
+      const gates = await collectExtensionGates(options.extensions ?? [], { request: input.request, result: input.result, workspace: input.request.execution.canonicalWorkspacePath });
+      for (const gate of gates) {
+        const outcome = run(gate.argv[0], gate.argv.slice(1), { cwd: gate.cwd, timeout: gate.timeoutSeconds * 1000, env: verifierEnvironment() });
+        repository.evidence.push(`extension:${gate.extension}:${gate.name} exit=${outcome.status ?? "error"}`);
+        if (outcome.error || outcome.status !== 0) { repository.passed = false; repository.findings.push(processDiagnostics(outcome) || "extension gate failed"); }
+      }
+      return repository;
+    },
     runCodexReview: (input) => codexReview(options.codexBinary, input, {
       timeoutMs: verifierTimeoutMs,
       heartbeatMs: verifierHeartbeatMs,
       runProcess: options.runProcess,
       onHeartbeat: options.onVerifierHeartbeat
     }),
+    runClaudeReview: (input) => claudeReview(options.claudeBinary, input, { timeoutMs: verifierTimeoutMs, runProcess: options.runProcess }),
     persistVerification: async ({ jobId, verification, attempts, result }) => {
       await options.recordVerificationAttempts(jobId, {
         schemaVersion: 1,

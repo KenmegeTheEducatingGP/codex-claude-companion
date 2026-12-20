@@ -532,6 +532,12 @@ export function redactBridgeValue(value, key = "", seen = new WeakSet()) {
   return value;
 }
 
+function eventContext(file) {
+  const request = readJson(path.join(path.dirname(file), "request.json"), "Bridge request");
+  validateBridgeRequestContract(request);
+  return { request, families: request.schemaVersion === 2 ? { originFamily: request.origin.family, workerFamily: request.worker.family } : undefined };
+}
+
 function appendEventLocked(paths, state, eventInput, options = {}) {
   assertPlainObject(eventInput, "event");
   const deduplicationKey = String(eventInput.deduplicationKey ?? "");
@@ -561,13 +567,14 @@ function appendEventLocked(paths, state, eventInput, options = {}) {
     }
     return prior;
   }
-  if (type === "codex_message" && payload.replyTo) {
+  const { request, families } = eventContext(paths.events);
+  if (type === `${request.origin.family ?? "codex"}_message` && payload.replyTo) {
     const questionExists = journal.some((event) => event.type === "question" &&
       event.payload?.questionId === payload.replyTo);
     if (!questionExists) {
       throw new Error(`No pending Claude question ${payload.replyTo} exists for ${state.jobId}`);
     }
-    const alreadyAnswered = journal.some((event) => event.type === "codex_message" &&
+    const alreadyAnswered = journal.some((event) => event.type === type &&
       event.payload?.replyTo === payload.replyTo);
     if (alreadyAnswered) {
       throw new Error(`Claude question ${payload.replyTo} was already answered for ${state.jobId}`);
@@ -577,7 +584,7 @@ function appendEventLocked(paths, state, eventInput, options = {}) {
     throw new Error(`Bridge event journal exceeds ${MAX_EVENT_COUNT}-event quota for ${state.jobId}`);
   }
   const event = redactBridgeValue({
-    schemaVersion: BRIDGE_STATE_SCHEMA_VERSION,
+    schemaVersion: request.schemaVersion,
     jobId: state.jobId,
     sequence: state.lastEventSequence + 1,
     timestamp: eventInput.timestamp ?? nowIso(options.clock),
@@ -587,7 +594,7 @@ function appendEventLocked(paths, state, eventInput, options = {}) {
     payload
   });
   assertPersistenceShape(event, "Bridge event");
-  validateBridgeEventContract(event);
+  validateBridgeEventContract(event, families);
   const priorEvent = journal.at(-1);
   if (priorEvent && Date.parse(event.timestamp) < Date.parse(priorEvent.timestamp)) {
     throw new Error(`Event timestamp regression for ${state.jobId} at sequence ${event.sequence}`);
@@ -640,6 +647,7 @@ export function createBridgeJob(request, options = {}) {
     );
   }
   const jobId = assertBridgeJobId(request.jobId);
+  if (request.schemaVersion === 2 && (!Array.isArray(options.extensions ?? []) || (options.extensions ?? []).length > 64 || (options.extensions ?? []).some((entry) => !entry || Object.keys(entry).sort().join(",") !== "name,sha256" || typeof entry.name !== "string" || !entry.name || !/^[a-f0-9]{64}$/.test(entry.sha256 ?? "")))) throw new Error("Invalid extension descriptors");
   const workspace = canonicalWorkspace(
     request.execution?.canonicalWorkspacePath ?? request.origin?.repoRoot ?? request.origin?.cwd
   );
@@ -691,6 +699,7 @@ export function createBridgeJob(request, options = {}) {
       schemaVersion: BRIDGE_STATE_SCHEMA_VERSION,
       jobId,
       provider: request.worker?.provider ?? "unknown",
+      ...(request.schemaVersion === 2 ? { extensions: structuredClone(options.extensions ?? []) } : {}),
       workspace,
       status: "accepted",
       createdAt: timestamp,
@@ -795,6 +804,10 @@ function readEventFile(file, jobId) {
   } finally { fs.closeSync(fd); }
   const complete = contents.endsWith("\n") ? contents : contents.slice(0, contents.lastIndexOf("\n") + 1);
   const events = [];
+  // Standalone v1 runners keep their request in runtime/ only. The v1
+  // contract already fixes both families. Bind v2 to the durable request.
+  const { request, families } = fs.existsSync(path.join(path.dirname(file), "request.json"))
+    ? eventContext(file) : { request: { schemaVersion: 1 } };
   const keys = new Set();
   let expectedSequence = 1;
   let priorTimestamp = -Infinity;
@@ -805,7 +818,8 @@ function readEventFile(file, jobId) {
     } catch (error) {
       throw new BridgeContractValidationError(`Complete bridge event line is not valid JSON for ${jobId}.`, { phase: "schema", errors: [{ message: error.message }] });
     }
-    validateBridgeEventContract(event);
+    validateBridgeEventContract(event, families);
+    if (event.schemaVersion !== request.schemaVersion) throw new Error(`Event schema version mismatch for ${jobId}`);
     if (event.jobId !== jobId) throw new Error(`Event job identity mismatch for ${jobId}`);
     if (event.sequence !== expectedSequence) throw new Error(`Event sequence gap for ${jobId}: expected ${expectedSequence}`);
     if (keys.has(event.deduplicationKey)) throw new Error(`Duplicate event deduplication key for ${jobId}: ${event.deduplicationKey}`);
@@ -836,15 +850,16 @@ export function appendBridgeEvent(jobId, eventInput, options = {}) {
   if (RESERVED_EVENT_TYPES.has(String(eventInput?.type ?? "")) || String(eventInput?.deduplicationKey ?? "").startsWith("lifecycle:")) {
     throw new Error("Reserved lifecycle/control events may only be emitted by bridge state operations");
   }
-  if (eventInput?.sender !== undefined && eventInput.sender !== "claude") {
-    throw new Error("Worker events must use sender claude");
+  const worker = readBridgeRequest(jobId, options).worker.family ?? "claude";
+  if (eventInput?.sender !== undefined && eventInput.sender !== worker) {
+    throw new Error(`Worker events must use sender ${worker}`);
   }
   const paths = jobPaths(jobId, options);
   const release = acquireQueuedLock(paths.lock);
   try {
     const state = readJson(paths.state, "authoritative job state");
     assertWorkerCapability(state, options);
-    const event = appendEventLocked(paths, state, { ...eventInput, sender: "claude" }, options);
+    const event = appendEventLocked(paths, state, { ...eventInput, sender: worker }, options);
     writeStateAtomic(paths.state, state);
     return structuredClone(event);
   } finally {
@@ -868,9 +883,10 @@ export function appendBridgeCodexMessage(jobId, messageInput, options = {}) {
     const state = readJson(paths.state, "authoritative job state");
     assertBrokerAuthority(state, options);
     if (TERMINAL_STATES.has(state.status)) throw new Error(`Cannot message terminal job ${jobId} (${state.status})`);
+    const family = readBridgeRequest(jobId, options).origin.family ?? "codex";
     const event = appendEventLocked(paths, state, {
-      type: "codex_message",
-      sender: "codex",
+      type: `${family}_message`,
+      sender: family,
       deduplicationKey: `codex-message:${messageId}`,
       payload: { messageId, text, contentSha256, ...(replyTo ? { replyTo } : {}) }
     }, options);
@@ -906,7 +922,7 @@ function validatedDispatchIdentity(jobId, identity, request) {
   if (!Number.isInteger(identity.workerPid) || identity.workerPid <= 0) {
     throw new Error("dispatch identity workerPid must be a positive integer");
   }
-  if (identity.claudeSessionId !== request.execution.claudeSessionId) {
+  if (identity.claudeSessionId !== (request.execution.claudeSessionId ?? request.execution.workerSessionId ?? request.jobId)) {
     throw new Error(`Dispatch Claude session mismatch for ${jobId}`);
   }
   const attestationFields = [
@@ -915,13 +931,19 @@ function validatedDispatchIdentity(jobId, identity, request) {
     identity.permissionVerification
   ];
   const hasAttestation = attestationFields.some((value) => value !== undefined);
-  if (hasAttestation && attestationFields.some((value) => typeof value !== "string" || value.length === 0)) {
+  const nativeCodex = request.schemaVersion === 2 && request.worker.family === "codex";
+  const hostClaude = request.schemaVersion === 2 && !nativeCodex && request.execution.profile === "host";
+  const nativeAttestation = identity.requestedPermissionMode === null && (
+    (nativeCodex && identity.effectivePermissionMode === null) ||
+    (hostClaude && typeof identity.effectivePermissionMode === "string" && identity.effectivePermissionMode.length > 0)
+  );
+  if (hasAttestation && !nativeAttestation && attestationFields.some((value) => typeof value !== "string" || value.length === 0)) {
     throw new Error(`Dispatch permission attestation is incomplete for ${jobId}`);
   }
   if (hasAttestation && identity.permissionVerification !== "verified") {
     throw new Error(`Dispatch permission attestation is not verified for ${jobId}`);
   }
-  if (hasAttestation && identity.requestedPermissionMode !== identity.effectivePermissionMode) {
+  if (hasAttestation && !nativeAttestation && identity.requestedPermissionMode !== identity.effectivePermissionMode) {
     throw new Error(`Dispatch permission attestation mismatch for ${jobId}`);
   }
   if (!isDeepStrictEqual(identity.origin, request.origin)) {
@@ -1051,7 +1073,7 @@ export function requestBridgeCancellation(jobId, reason = "Cancellation requeste
     const requestedAt = nowIso(options.clock);
     appendEventLocked(paths, state, {
       type: "cancel_requested",
-      sender: "codex",
+      sender: readBridgeRequest(jobId, options).origin.family ?? "codex",
       timestamp: requestedAt,
       deduplicationKey: "control:cancel-requested",
       payload: { reason: String(reason), requestedAt }
@@ -1079,6 +1101,8 @@ export function writeBridgeResult(jobId, result, options = {}) {
     const state = readJson(paths.state, "authoritative job state");
     assertBrokerAuthority(state, options);
     if (!TERMINAL_STATES.has(state.status)) throw new Error("Cannot write result before a terminal job state");
+    const request = readBridgeRequest(jobId, options);
+    if (result.schemaVersion !== request.schemaVersion || (request.schemaVersion === 2 && result.workerFamily !== request.worker.family)) throw new Error("Result schema or worker family mismatch");
     if (result.jobId !== jobId || result.status !== state.status) {
       throw new Error("Result identity and status must match the terminal job");
     }
@@ -1111,6 +1135,8 @@ export function readBridgeResult(jobId, options = {}) {
   assertSafeArtifact(file);
   const result = readJson(file, "bridge result");
   validateBridgeResultContract(result);
+  const request = readBridgeRequest(jobId, options);
+  if (result.schemaVersion !== request.schemaVersion || (request.schemaVersion === 2 && result.workerFamily !== request.worker.family)) throw new Error(`Bridge result schema or family mismatch for ${jobId}`);
   if (result.jobId !== jobId) throw new Error(`Bridge result identity mismatch for ${jobId}`);
   return result;
 }

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import crypto from "node:crypto";
 
@@ -71,7 +72,12 @@ function assertRegularPrivateFile(file, { allowMissing = false } = {}) {
   }
 }
 
-function readOperations(file, jobId) {
+function operationContext(jobId, options) {
+  const request = readBridgeRequest(jobId, options);
+  return { request, families: request.schemaVersion === 2 ? { originFamily: request.origin.family, workerFamily: request.worker.family } : undefined };
+}
+
+function readOperations(file, jobId, options = {}) {
   try {
     assertRegularPrivateFile(file);
   } catch (error) {
@@ -91,7 +97,9 @@ function readOperations(file, jobId) {
     } catch (error) {
       throw new Error(`Bridge message journal has malformed operation ${index + 1}`, { cause: error });
     }
-    validateBridgeMessageOperationContract(operation);
+    const { request, families } = operationContext(jobId, options);
+    validateBridgeMessageOperationContract(operation, families);
+    if (operation.schemaVersion !== request.schemaVersion) throw new Error(`Message schema version mismatch for ${jobId}`);
     if (operation.jobId !== jobId || operation.sequence !== index + 1) {
       throw new Error(`Bridge message operation identity/order mismatch at sequence ${index + 1}`);
     }
@@ -130,14 +138,14 @@ function reduceOperations(operations) {
       }
       boundaryOrdinals.set(operation.continuation.ordinal, operation.continuation.boundaryId);
     }
-    if (operation.kind === "codex_message") {
+    if (operation.state === "pending") {
       if (codex.has(operation.messageId) || claude.has(operation.messageId)) {
         throw new Error(`Duplicate bridge message id ${operation.messageId}`);
       }
       codex.set(operation.messageId, { ...operation, applied: null, reply: null });
       continue;
     }
-    if (operation.kind === "codex_applied") {
+    if (operation.state === "applied") {
       const message = codex.get(operation.messageId);
       if (!message || message.state !== "pending") throw new Error(`Invalid applied operation for ${operation.messageId}`);
       message.state = "applied";
@@ -192,29 +200,37 @@ function normalizeInput(input, { textRequired = false, inReplyToDefault = null }
   return { messageId: input.messageId, deduplicationKey: input.deduplicationKey, text, inReplyTo, continuation: input.continuation ?? null };
 }
 
-function validateProspectiveOperation(jobId, operationInput) {
+function operationForJob(jobId, operationInput, options) {
+  const { request, families } = operationContext(jobId, options);
+  const family = operationInput.state === "ack" ? request.worker.family : request.origin.family;
+  return { schemaVersion: request.schemaVersion, families, input: request.schemaVersion === 2 ? { ...operationInput, kind: `${family}_${operationInput.state === "applied" ? "applied" : "message"}` } : operationInput };
+}
+
+function validateProspectiveOperation(jobId, operationInput, options) {
+  const { schemaVersion, families, input } = operationForJob(jobId, operationInput, options);
   validateBridgeMessageOperationContract({
-    schemaVersion: 1,
+    schemaVersion,
     jobId,
     sequence: 1,
     timestamp: "2000-01-01T00:00:00.000Z",
-    ...operationInput
-  });
+    ...input
+  }, families);
 }
 
 function appendOperation(jobId, operationInput, options = {}) {
   const paths = messagingPaths(jobId, options);
-  const operations = readOperations(paths.journal, jobId);
+  const operations = readOperations(paths.journal, jobId, options);
+  const { schemaVersion, families, input } = operationForJob(jobId, operationInput, options);
   const reduced = reduceOperations(operations);
   const timestamp = options.clock ? options.clock().toISOString() : new Date().toISOString();
   const operation = redactBridgeValue({
-    schemaVersion: 1,
+    schemaVersion,
     jobId,
     sequence: operations.length + 1,
-    ...operationInput,
+    ...input,
     timestamp
   });
-  validateBridgeMessageOperationContract(operation);
+  validateBridgeMessageOperationContract(operation, families);
   const replay = reduced.dedupe.get(operation.deduplicationKey);
   if (replay) {
     if (JSON.stringify(semanticPayload(replay)) !== JSON.stringify(semanticPayload(operation))) {
@@ -269,8 +285,8 @@ export function appendCodexMessage(jobId, input, options = {}) {
   return withJobLock(jobId, options, () => {
     assertBridgeBrokerAuthority(jobId, options);
     const normalized = normalizeInput(input, { textRequired: true });
-    validateProspectiveOperation(jobId, { kind: "codex_message", state: "pending", ...normalized, continuation: null });
-    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId));
+    validateProspectiveOperation(jobId, { kind: "codex_message", state: "pending", ...normalized, continuation: null }, options);
+    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId, options));
     assertContinuationChain(jobId, current, options, normalized.continuation);
     if (!current.dedupe.has(normalized.deduplicationKey) && normalized.inReplyTo && !current.claude.has(normalized.inReplyTo)) {
       throw new Error(`Codex message references unknown Claude message ${normalized.inReplyTo}`);
@@ -286,8 +302,8 @@ export function markCodexMessageApplied(jobId, input, options = {}) {
   return withJobLock(jobId, options, () => {
     assertBridgeWorkerCapability(jobId, options);
     const normalized = normalizeInput(input);
-    validateProspectiveOperation(jobId, { kind: "codex_applied", state: "applied", ...normalized, text: null, inReplyTo: null });
-    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId));
+    validateProspectiveOperation(jobId, { kind: "codex_applied", state: "applied", ...normalized, text: null, inReplyTo: null }, options);
+    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId, options));
     assertContinuationChain(jobId, current, options, normalized.continuation);
     const replay = current.dedupe.get(normalized.deduplicationKey);
     if (!replay) {
@@ -304,8 +320,8 @@ export function appendClaudeMessage(jobId, input, options = {}) {
     assertBridgeWorkerCapability(jobId, options);
     const normalized = normalizeInput(input, { textRequired: true });
     if (!normalized.inReplyTo) throw new Error("Claude reply requires inReplyTo");
-    validateProspectiveOperation(jobId, { kind: "claude_message", state: "ack", ...normalized });
-    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId));
+    validateProspectiveOperation(jobId, { kind: "claude_message", state: "ack", ...normalized }, options);
+    const current = reduceOperations(readOperations(messagingPaths(jobId, options).journal, jobId, options));
     assertContinuationChain(jobId, current, options);
     const replay = current.dedupe.get(normalized.deduplicationKey);
     if (!replay) {
@@ -321,7 +337,7 @@ export function appendClaudeMessage(jobId, input, options = {}) {
 }
 
 export function readBridgeMessages(jobId, options = {}) {
-  const operations = readOperations(messagingPaths(jobId, options).journal, jobId);
+  const operations = readOperations(messagingPaths(jobId, options).journal, jobId, options);
   const reduced = reduceOperations(operations);
   assertContinuationChain(jobId, reduced, options);
   const messages = [...reduced.codex.values()].map((message) => structuredClone(message));
@@ -338,6 +354,7 @@ export function readBridgeMessages(jobId, options = {}) {
 }
 
 function sameOrigin(left, right) {
+  if (left?.family || right?.family) return isDeepStrictEqual(left, right);
   return ["codexThreadId", "codexTurnId", "cwd", "repoRoot", "branch", "head"]
     .every((key) => left?.[key] === right?.[key]);
 }
@@ -546,15 +563,28 @@ function projectReceipt(jobId, options = {}) {
     } catch (error) {
       if (error?.code !== "ENOENT" && !/ENOENT/.test(error.message)) throw error;
       receipt = createBridgeReceipt(readBridgeRequest(jobId, options), {
+        extensions: getBridgeJob(jobId, options).extensions ?? [],
         now: options.now ?? (() => new Date())
       });
     }
     const job = getBridgeJob(jobId, options);
     if (receipt.workerState !== job.status) {
+      let effective;
+      if (receipt.schemaVersion === 2 && ["completed", "failed", "cancelled"].includes(job.status)) {
+        const exitFile = path.join(resolveBridgeJobDir(jobId, options), "runtime", "exit.json");
+        try {
+          assertRegularPrivateFile(exitFile);
+          effective = JSON.parse(fs.readFileSync(exitFile, "utf8")).effective;
+        } catch (error) {
+          if (error.code !== "ENOENT") throw error;
+        }
+        if (job.status === "completed" && (!effective || typeof effective !== "object" || Array.isArray(effective))) throw new Error("Completed worker requires actual effective settings");
+      }
       receipt = updateBridgeWorkerReceipt(
         receipt,
         job.status,
-        job.status === "failed" ? "Worker failed; inspect durable result and event evidence" : null
+        job.status === "failed" ? "Worker failed; inspect durable result and event evidence" : null,
+        effective
       );
     }
     const delivery = readDelivery(jobId, options);
@@ -563,6 +593,13 @@ function projectReceipt(jobId, options = {}) {
       : delivery?.state === "failed"
         ? { state: "failed", attempts: Math.max(1, delivery.attempts), deliveredAt: null, acknowledgedAt: null, lastError: delivery.lastError ?? "Delivery attempts exhausted" }
         : { state: "pending", attempts: delivery?.attempts ?? 0, deliveredAt: null, acknowledgedAt: null, lastError: null };
+    if (receipt.schemaVersion === 2) {
+      deliveryReceipt.route = deliveryReceipt.state === "pending" ? null : (delivery?.route ?? null);
+      if (delivery && ["inbox", "inbox_claimed"].includes(delivery.state)) {
+        deliveryReceipt.state = "queued";
+        deliveryReceipt.route = "inbox";
+      }
+    }
     receipt = updateBridgeDeliveryReceipt(receipt, deliveryReceipt);
     writeJsonAtomic(file, receipt);
     if (process.platform !== "win32") fs.chmodSync(file, 0o600);
@@ -595,7 +632,7 @@ export function recordVerification(jobId, verification, options = {}) {
 function assertDeliveryState(jobId, value) {
   const states = new Set(["claimed", "inbox", "inbox_claimed", "acknowledged", "failed"]);
   const allowed = new Set(["schemaVersion", "jobId", "origin", "state", "route", "deliveryClaimId", "claimedAt", "inboxClaim", "item", "attempts", "deliveredAt", "acknowledgedAt", "lastError", "lastInboxFailure"]);
-  const originKeys = ["codexThreadId", "codexTurnId", "cwd", "repoRoot", "branch", "head"];
+  const originKeys = value?.origin?.family ? ["family", "threadId", "turnId", "cwd", "repoRoot", "branch", "head", "accountHome"] : ["codexThreadId", "codexTurnId", "cwd", "repoRoot", "branch", "head"];
   if (!value || value.schemaVersion !== 1 || value.jobId !== jobId || !states.has(value.state) ||
       typeof value.deliveryClaimId !== "string" || !ID_PATTERN.test(value.deliveryClaimId) ||
       !Number.isInteger(value.attempts) || value.attempts < 1 || !value.origin ||

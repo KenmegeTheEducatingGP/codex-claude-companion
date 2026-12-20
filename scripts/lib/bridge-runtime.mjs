@@ -407,6 +407,8 @@ export function createBridgeRuntime(options = {}) {
       const durableJobDir = stateApi.resolveBridgeJobDir?.(input.jobId, stateOptions) ?? null;
       const baseVerificationDependencies = options.verificationDependencies ?? createProductionBridgeVerificationDependencies({
         codexBinary: options.codexBinary,
+        claudeBinary: options.claudeBinary,
+        extensions: options.extensions ?? [],
         verificationCommands: options.verificationCommands,
         verifierTimeoutMs: Math.min(3_600_000, Math.max(
           30_000,
@@ -614,6 +616,7 @@ export function createBridgeRuntime(options = {}) {
           : (deliveryOptions) => deliveryFn({
               ...deliveryOptions,
               stateOperations,
+              liveOrigin: options.liveOrigin,
               waiter: input.waiter ?? options.waiter,
               originAdapter: input.originAdapter ?? options.originAdapter
             })
@@ -634,6 +637,11 @@ export function createBridgeRuntime(options = {}) {
 
       if (!beforeWorkspace) {
         const verification = {
+          ...(immutableRequest.schemaVersion === 2 ? {
+            verifierFamily: immutableRequest.verification.family,
+            effective: { sandbox: null, approvalPolicy: null, permissionMode: null, model: null, effort: null },
+            integrity: null
+          } : {}),
           state: "failed",
           verifiedAt: new Date().toISOString(),
           evidence: ["verification:pre-dispatch workspace snapshot unavailable; failed closed"]

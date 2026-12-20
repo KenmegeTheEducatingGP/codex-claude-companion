@@ -1,4 +1,4 @@
-// P1: this release understands broker spec schemaVersion 1 only. A spec written
+// P1: this release understands broker spec schemaVersions 1 and 2. A spec written
 // by a newer release (or one with no version) is refused with a clear error
 // before any runtime is created, so a rollback can never misrun it.
 import assert from "node:assert/strict";
@@ -33,11 +33,11 @@ function spec(base, overrides = {}) {
   };
 }
 
-const UNSUPPORTED = /broker spec schemaVersion .* is not supported by this release \(supported: 1\)/;
+const UNSUPPORTED = /broker spec schemaVersion .* is not supported by this release \(supported: 1, 2\)/;
 
 test("broker refuses an unknown spec version before creating a runtime (P1)", async () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-spec-version-"));
-  for (const schemaVersion of [2, 0, "1", null]) {
+  for (const schemaVersion of [3, 0, "1", null]) {
     let runtimeCreated = false;
     await assert.rejects(
       () => runBridgeBroker(spec(base, { schemaVersion }), {
@@ -58,11 +58,11 @@ test("broker refuses an unknown spec version before creating a runtime (P1)", as
 test("a persisted spec from a newer release is refused on read and never written (P1)", () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-spec-version-file-"));
   const newer = path.join(base, "newer-spec.json");
-  fs.writeFileSync(newer, `${JSON.stringify(spec(base, { schemaVersion: 2 }))}\n`, { mode: 0o600 });
+  fs.writeFileSync(newer, `${JSON.stringify(spec(base, { schemaVersion: 3 }))}\n`, { mode: 0o600 });
   assert.throws(() => readBridgeBrokerSpec(newer), UNSUPPORTED);
 
   const target = path.join(base, "job", "broker-spec.json");
-  assert.throws(() => persistBridgeBrokerSpec(target, spec(base, { schemaVersion: 2 })), UNSUPPORTED);
+  assert.throws(() => persistBridgeBrokerSpec(target, spec(base, { schemaVersion: 3 })), UNSUPPORTED);
   assert.equal(fs.existsSync(target), false);
 });
 
