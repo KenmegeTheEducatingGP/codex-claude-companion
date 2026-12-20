@@ -134,6 +134,8 @@ test("Codex inspection waits through the production TERM grace for an attributed
 
 test("only a positively identified all-zombie process group can be treated as stopped", () => {
   assert.equal(isZombieOnlyGroup(42, "  142 S\n 42 Z\n 42 Z+\n"), true);
+  assert.equal(isZombieOnlyGroup(42, "42 Zsl\n42 Ssl\n"), false);
+  assert.equal(isZombieOnlyGroup(42, "42 Zsl\n"), false);
   for (const state of ["R", "S", "T", "D", "?", ""]) {
     assert.equal(isZombieOnlyGroup(42, `42 Z\n42 ${state}\n`), false);
   }

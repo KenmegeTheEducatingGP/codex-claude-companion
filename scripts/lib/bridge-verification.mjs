@@ -196,25 +196,31 @@ export async function runBridgeVerification(input, dependencies = {}) {
     firstAttempt = 1;
   }
 
+  const capture = () => captureWorkspace(input.request.execution.canonicalWorkspacePath);
+  const checkpoint = v2 && dependencies.checkpointWorkspace
+    ? dependencies.checkpointWorkspace
+    : (_attempt, _phase, take) => take();
   for (let attempt = firstAttempt; attempt <= maxRepairs; attempt += 1) {
     await reportProgress(dependencies, "workspace-snapshot", attempt);
-    const afterWorkspace = v2 && dependencies.captureWorkerWorkspace
-      ? await dependencies.captureWorkerWorkspace(attempt)
-      : await captureWorkspace(input.request.execution.canonicalWorkspacePath);
+    const { snapshot: afterWorkspace } = await checkpoint(attempt, "worker", async () => ({
+      snapshot: await capture()
+    }));
     const workerIntegrity = analyzeBridgeWorkspaceIntegrity({
       before: input.beforeWorkspace,
       after: afterWorkspace,
       reportedFiles: result.filesChanged
     });
     await reportProgress(dependencies, "repository-checks", attempt);
-    const repository = normalizeEvidence(
-      "repository",
-      await runRepositoryChecks({ request: input.request, result, integrity: workerIntegrity, attempt })
-    );
+    // Replaying checks after a review started could erase reviewer edits or
+    // misclassify them as generated check output. Save both pieces together.
+    const review = await checkpoint(attempt, "review", async () => ({
+      repository: normalizeEvidence("repository",
+        await runRepositoryChecks({ request: input.request, result, integrity: workerIntegrity, attempt })),
+      snapshot: v2 ? await capture() : null
+    }));
+    const repository = review.recovered ? normalizeEvidence("repository", review.repository) : review.repository;
     await reportProgress(dependencies, "codex-review", attempt);
-    // Repository checks and extension gates may produce their own artifacts.
-    // Compare the verifier against the workspace it actually received.
-    const beforeReview = v2 ? await captureWorkspace(input.request.execution.canonicalWorkspacePath) : null;
+    const beforeReview = review.snapshot;
     let integrity = workerIntegrity;
     if (v2) {
       const edits = new Set(workerIntegrity.changedPaths);
@@ -225,12 +231,14 @@ export async function runBridgeVerification(input, dependencies = {}) {
         integrity = Object.freeze({ ...workerIntegrity, overwrittenByChecks, passed: false });
       }
     }
-    const codex = normalizeEvidence(
-      verifierFamily,
-      await runCodexReview({ request: input.request, result, integrity, repository, attempt })
-    );
-    const finalWorkspace = v2 ? await captureWorkspace(input.request.execution.canonicalWorkspacePath) : afterWorkspace;
-    const verifierIntegrity = v2 ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: finalWorkspace }) : null;
+    const interrupted = review.recovered
+      ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: await capture() }) : null;
+    const changedOnRestart = interrupted?.passed === false;
+    const codex = normalizeEvidence(verifierFamily, changedOnRestart
+      ? { passed: false, evidence: ["Workspace changed during interrupted verification."] }
+      : await runCodexReview({ request: input.request, result, integrity, repository, attempt }));
+    const verifierIntegrity = changedOnRestart ? interrupted : v2
+      ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: await capture() }) : null;
     const passed = repository.passed && codex.passed && integrity.passed && (!verifierIntegrity || verifierIntegrity.passed);
     let record = Object.freeze({ attempt, passed, repository, codex, integrity, ...(v2 ? { verifierIntegrity } : {}) });
     attempts.push(record);

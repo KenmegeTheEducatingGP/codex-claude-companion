@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 
 import * as bridgeState from "./bridge-state.mjs";
 import { deliverBridgeResult, drainBridgeInbox } from "./bridge-delivery.mjs";
@@ -307,8 +308,23 @@ function readBoundedPrivateFile(file, label, maximumBytes = 16 * 1024 * 1024) {
   }
 }
 
+// captureGitWorkspace accepts 16 MiB of git paths plus 200,000 fingerprints.
+// JSON escaping can expand each path byte to six bytes.
+const SNAPSHOT_BYTES = 128 * 1024 * 1024;
+
+class IncompleteCheckpointError extends Error {}
+
+function readCheckpoint(file, label) {
+  const data = readBoundedPrivateFile(file, label, SNAPSHOT_BYTES);
+  try {
+    return JSON.parse(data);
+  } catch (cause) {
+    throw new IncompleteCheckpointError(`${label} is incomplete`, { cause });
+  }
+}
+
 function readPrivateWorkspaceSnapshot(file) {
-  const value = JSON.parse(readBoundedPrivateFile(file, "verification baseline"));
+  const value = readCheckpoint(file, "verification baseline");
   if (!value || !Array.isArray(value.entries)) throw new Error("verification baseline is invalid");
   return value;
 }
@@ -322,40 +338,61 @@ function writePrivateWorkspaceSnapshot(file, value) {
 
 function writePrivateImmutableJson(file, value, indent = 2) {
   const serialized = `${JSON.stringify(value, null, indent)}\n`;
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  if (Buffer.byteLength(serialized) > SNAPSHOT_BYTES) {
+    throw new IncompleteCheckpointError("verification checkpoint exceeds the read limit");
+  }
+  const directory = path.dirname(file);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  const fd = fs.openSync(temporary, "wx", 0o600);
   try {
-    const fd = fs.openSync(file, "wx", 0o600);
     try {
       fs.writeFileSync(fd, serialized, "utf8");
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-  } catch (error) {
-    if (error?.code !== "EEXIST") throw error;
-    if (readBoundedPrivateFile(file, "immutable verification attempt evidence") !== serialized) {
-      throw new Error("immutable verification attempt evidence conflicts with existing artifact");
+    // Publish the complete inode without replacing a concurrent winner.
+    try {
+      fs.linkSync(temporary, file);
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      if (readBoundedPrivateFile(file, "immutable verification attempt evidence", SNAPSHOT_BYTES) !== serialized) {
+        throw new Error("immutable verification attempt evidence conflicts with existing artifact");
+      }
     }
+    if (process.platform !== "win32") {
+      const dir = fs.openSync(directory, fs.constants.O_RDONLY);
+      try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
+    }
+  } finally {
+    fs.unlinkSync(temporary);
   }
   return value;
 }
 
-async function captureWorkerWorkspace(jobDir, jobId, attempt, capture) {
-  const file = path.join(jobDir, "runtime", `verification-worker-${attempt}.json`);
+async function checkpointWorkspace(jobDir, jobId, attempt, phase, capture) {
+  const file = path.join(jobDir, "runtime", `verification-${phase}-${attempt}.json`);
   // Keep exact paths and fingerprints private, like verification-before.json.
   // A retry must never promote files produced by the checks to worker edits.
-  if (!fs.existsSync(file)) {
-    const snapshot = await capture();
-    writePrivateImmutableJson(file, { schemaVersion: 1, jobId, attempt, snapshot }, 0);
+  const recovered = fs.existsSync(file);
+  let saved;
+  if (recovered) {
+    saved = readCheckpoint(file, `${phase} workspace checkpoint`);
+  } else {
+    const { snapshot, repository } = await capture();
+    saved = writePrivateImmutableJson(file, {
+      schemaVersion: 1, jobId, attempt, phase, snapshot,
+      ...(phase === "review" ? { repository: bridgeState.redactBridgeValue(repository) } : {})
+    }, 0);
   }
-  const saved = JSON.parse(readBoundedPrivateFile(file, "worker workspace checkpoint"));
   if (saved?.schemaVersion !== 1 || saved.jobId !== jobId || saved.attempt !== attempt ||
-      !Array.isArray(saved.snapshot?.entries)) {
-    throw new Error("worker workspace checkpoint is invalid");
+      (saved.phase ?? "worker") !== phase || !Array.isArray(saved.snapshot?.entries)) {
+    throw new Error(`${phase} workspace checkpoint is invalid`);
   }
-  return saved.snapshot;
+  return { ...saved, recovered };
 }
 
 function readPrivateVerificationAttempts(file, jobId) {
-  const value = JSON.parse(readBoundedPrivateFile(file, "verification attempt evidence"));
+  const value = readCheckpoint(file, "verification attempt evidence");
   if (!value || value.schemaVersion !== 1 || value.jobId !== jobId ||
       !["passed", "failed"].includes(value.verification?.state) ||
       !Array.isArray(value.verification.evidence) || value.verification.evidence.length === 0 ||
@@ -552,7 +589,12 @@ export function createBridgeRuntime(options = {}) {
         });
       }
       if (!options.internalRepair && !beforeWorkspace && baselineFile && fs.existsSync(baselineFile)) {
-        beforeWorkspace = readPrivateWorkspaceSnapshot(baselineFile);
+        try {
+          beforeWorkspace = readPrivateWorkspaceSnapshot(baselineFile);
+        } catch (error) {
+          if (!(error instanceof IncompleteCheckpointError)) throw error;
+          // The missing-baseline path below records a terminal failure.
+        }
       }
       if (!options.internalRepair && !beforeWorkspace && initialSnapshot.phase === "accepted") {
         beforeWorkspace = await verificationDependencies.captureWorkspace(
@@ -654,7 +696,7 @@ export function createBridgeRuntime(options = {}) {
       }
       if (supervised?.action !== "verification-required") return supervised;
 
-      if (!beforeWorkspace) {
+      const failVerification = async reason => {
         const verification = {
           ...(immutableRequest.schemaVersion === 2 ? {
             verifierFamily: immutableRequest.verification.family,
@@ -663,7 +705,7 @@ export function createBridgeRuntime(options = {}) {
           } : {}),
           state: "failed",
           verifiedAt: new Date().toISOString(),
-          evidence: ["verification:pre-dispatch workspace snapshot unavailable; failed closed"]
+          evidence: [`verification:${reason}; failed closed`]
         };
         await coordination.recordVerification(input.jobId, verification);
         return Object.freeze({
@@ -672,14 +714,21 @@ export function createBridgeRuntime(options = {}) {
           classification: "failed",
           verification
         });
-      }
+      };
+      if (!beforeWorkspace) return failVerification("pre-dispatch workspace snapshot unavailable");
       const verificationAttemptsFile = durableJobDir
         ? path.join(durableJobDir, "runtime", "verification-attempts.json")
         : null;
       const pendingSnapshot = await snapshot();
       if (verificationAttemptsFile && fs.existsSync(verificationAttemptsFile) &&
           pendingSnapshot.receipt?.verification?.state === "pending") {
-        const recovered = readPrivateVerificationAttempts(verificationAttemptsFile, input.jobId);
+        let recovered;
+        try {
+          recovered = readPrivateVerificationAttempts(verificationAttemptsFile, input.jobId);
+        } catch (error) {
+          if (error instanceof IncompleteCheckpointError) return failVerification(error.message);
+          throw error;
+        }
         await coordination.recordVerification(input.jobId, recovered.verification);
         return Object.freeze({
           jobId: input.jobId,
@@ -692,18 +741,24 @@ export function createBridgeRuntime(options = {}) {
       const resumeRepair = options.repairLifecycle
         ? await options.repairLifecycle.resumePendingRepair()
         : null;
-      const verificationOutcome = await verificationFn({
-        request: immutableRequest,
-        result: initialSnapshot.result ?? pendingSnapshot.result,
-        receipt: pendingSnapshot.receipt,
-        beforeWorkspace,
-        maxRepairs: input.maxRepairs ?? options.maxRepairs ?? 0,
-        ...(resumeRepair ? { resumeRepair } : {})
-      }, durableJobDir && immutableRequest.schemaVersion === 2 ? {
-        ...verificationDependencies,
-        captureWorkerWorkspace: attempt => captureWorkerWorkspace(durableJobDir, input.jobId, attempt,
-          () => verificationDependencies.captureWorkspace(immutableRequest.execution.canonicalWorkspacePath))
-      } : verificationDependencies);
+      let verificationOutcome;
+      try {
+        verificationOutcome = await verificationFn({
+          request: immutableRequest,
+          result: initialSnapshot.result ?? pendingSnapshot.result,
+          receipt: pendingSnapshot.receipt,
+          beforeWorkspace,
+          maxRepairs: input.maxRepairs ?? options.maxRepairs ?? 0,
+          ...(resumeRepair ? { resumeRepair } : {})
+        }, durableJobDir && immutableRequest.schemaVersion === 2 ? {
+          ...verificationDependencies,
+          checkpointWorkspace: (attempt, phase, capture) =>
+            checkpointWorkspace(durableJobDir, input.jobId, attempt, phase, capture)
+        } : verificationDependencies);
+      } catch (error) {
+        if (error instanceof IncompleteCheckpointError) return failVerification(error.message);
+        throw error;
+      }
       return Object.freeze({
         jobId: input.jobId,
         action: "verification",

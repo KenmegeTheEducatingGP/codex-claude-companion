@@ -59,8 +59,8 @@ function validateSpec(spec) {
     if (typeof spec.liveOrigin !== "boolean") throw new Error("broker spec liveOrigin must be boolean");
     if (spec.workerEnv != null && (!spec.workerEnv || typeof spec.workerEnv !== "object" || Array.isArray(spec.workerEnv) ||
       Object.entries(spec.workerEnv).some(([key, value]) => !["CLAUDE_CONFIG_DIR", "CODEX_HOME"].includes(key) ||
-        typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value)))) {
-      throw new Error("broker spec workerEnv must contain only absolute account home paths");
+        (value !== null && (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value)))))) {
+      throw new Error("broker spec workerEnv must contain only absolute account home paths or null");
     }
   }
   for (const [key, value] of Object.entries({

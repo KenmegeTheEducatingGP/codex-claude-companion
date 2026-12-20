@@ -17,7 +17,7 @@ import {
 
 const JOB_ID = "ccb_01J00000000000000000000000";
 
-test("v2 recovery compares idempotent checks with the original worker edit after a crash", async t => {
+function verificationReplay(t, dependencies, beforeWorkspace = { entries: [] }) {
   const jobDir = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-check-crash-"));
   t.after(() => fs.rmSync(jobDir, { recursive: true, force: true }));
   const request = {
@@ -25,9 +25,6 @@ test("v2 recovery compares idempotent checks with the original worker edit after
     worker: { family: "codex" }, verification: { family: "claude", profile: "host" },
     execution: { canonicalWorkspacePath: jobDir }
   };
-  const snapshot = fingerprint => ({ entries: [{ path: "module.js", fingerprint }] });
-  let content = "worker";
-  let checks = 0;
   let evidence;
   const run = () => createBridgeRuntime({
     stateApi: {
@@ -40,6 +37,7 @@ test("v2 recovery compares idempotent checks with the original worker edit after
     },
     coordination: {
       ...createBridgeCoordinationOperations({ brokerAuthorityForJob: jobId => ({ jobId, token: "authority" }) }),
+      recordVerification: async (_job, verification) => { evidence = { verification }; },
       readStartingReservation: () => null, readCancellationClaim: () => null,
       readDelivery: () => ({ state: "pending" }),
       readReceipt: () => ({ workerState: "completed", verification: { state: "pending" } })
@@ -47,29 +45,111 @@ test("v2 recovery compares idempotent checks with the original worker edit after
     inboxDrainFn: async () => {},
     supervisorFn: async () => ({ action: "verification-required" }),
     verificationDependencies: {
-      captureWorkspace: async () => snapshot(content),
-      runRepositoryChecks: async () => {
-        content = "regenerated";
-        if (++checks === 1) throw new Error("broker interrupted after overwrite");
-        return { passed: true, evidence: ["checks passed"] };
-      },
+      ...verificationDependencies(),
       runClaudeReview: async () => ({ passed: true, evidence: ["reviewed"] }),
+      ...dependencies,
       persistVerification: async value => { evidence = value; }
     }
-  }).run({ jobId: JOB_ID, prompt: "work", beforeWorkspace: snapshot("original") });
+  }).run({ jobId: JOB_ID, prompt: "work", beforeWorkspace });
+  return { run, jobDir, get evidence() { return evidence; } };
+}
+
+test("v2 recovery compares idempotent checks with the original worker edit after a crash", async t => {
+  const snapshot = fingerprint => ({ entries: [{ path: "module.js", fingerprint }] });
+  let content = "worker";
+  let checks = 0;
+  const replay = verificationReplay(t, {
+    captureWorkspace: async () => snapshot(content),
+    runRepositoryChecks: async () => {
+      content = "regenerated";
+      if (++checks === 1) throw new Error("broker interrupted after overwrite");
+      return { passed: true, evidence: ["checks passed"] };
+    }
+  }, snapshot("original"));
+  const { run, jobDir } = replay;
   await assert.rejects(run(), /broker interrupted after overwrite/);
-  assert.equal(evidence, undefined);
+  assert.equal(replay.evidence, undefined);
   const checkpoint = path.join(jobDir, "runtime", "verification-worker-0.json");
   const saved = JSON.parse(fs.readFileSync(checkpoint, "utf8"));
   assert.deepEqual(saved.snapshot, snapshot("worker"));
   if (process.platform !== "win32") assert.equal(fs.statSync(checkpoint).mode & 0o077, 0);
   assert.equal((await run()).classification, "failed");
+  const { evidence } = replay;
   assert.equal(checks, 2);
   assert.deepEqual(evidence.attempts[0].integrity.overwrittenByChecks, ["module.js"]);
   assert.equal(evidence.verification.integrity.mutated, false);
   fs.writeFileSync(checkpoint, JSON.stringify({ ...saved, attempt: 1 }));
   await assert.rejects(run(), /worker workspace checkpoint is invalid/);
   assert.equal(checks, 2);
+});
+
+for (const mutate of [false, true]) {
+  test(`v2 resumes interrupted review with original check output, mutation=${mutate}`, async t => {
+    const entries = [{ path: "module.js", fingerprint: "worker" }];
+    let checks = 0;
+    let reviews = 0;
+    const replay = verificationReplay(t, {
+      captureWorkspace: () => structuredClone({ entries }),
+      runRepositoryChecks: async () => {
+        entries[1] = { path: "test-results.xml", fingerprint: String(++checks) };
+        return { passed: true, evidence: ["tests passed"] };
+      },
+      runClaudeReview: async () => {
+        if (++reviews === 1) {
+          if (mutate) entries.push({ path: "other.js", fingerprint: "reviewer" });
+          throw new Error("review interrupted");
+        }
+        return { passed: true, evidence: ["independent"] };
+      }
+    });
+    await assert.rejects(replay.run(), /review interrupted/);
+    assert.equal((await replay.run()).classification, mutate ? "failed" : "passed");
+    assert.equal(checks, 1);
+    assert.equal(reviews, mutate ? 1 : 2);
+    assert.equal(replay.evidence.verification.integrity.mutated, mutate);
+    assert.deepEqual(replay.evidence.attempts[0].verifierIntegrity.changedPaths, mutate ? ["other.js"] : []);
+  });
+}
+
+test("an interrupted checkpoint write cannot publish partial evidence or strand a retry", async t => {
+  const replay = verificationReplay(t, {
+    captureWorkspace: () => ({ entries: [{ path: "module.js", fingerprint: "worker" }] })
+  });
+  const original = fs.writeFileSync;
+  let injected = false;
+  try {
+    fs.writeFileSync = (fd, data, ...args) => {
+      if (typeof fd === "number" && typeof data === "string" && data.includes('"snapshot"')) {
+        injected = true;
+        original(fd, data.slice(0, 12), ...args);
+        throw new Error("checkpoint interrupted");
+      }
+      return original(fd, data, ...args);
+    };
+    await assert.rejects(replay.run(), /checkpoint interrupted/);
+  } finally { fs.writeFileSync = original; }
+  assert.equal(injected, true);
+  assert.equal(fs.existsSync(path.join(replay.jobDir, "runtime", "verification-worker-0.json")), false);
+  assert.equal((await replay.run()).classification, "passed");
+});
+
+test("legacy truncated worker evidence yields a durable failure without rerunning checks", async t => {
+  const replay = verificationReplay(t, { runRepositoryChecks: () => assert.fail("unsafe recapture") });
+  fs.mkdirSync(path.join(replay.jobDir, "runtime"));
+  fs.writeFileSync(path.join(replay.jobDir, "runtime", "verification-worker-0.json"), '{"schema', { mode: 0o600 });
+  assert.equal((await replay.run()).classification, "failed");
+  assert.equal(replay.evidence.verification.state, "failed");
+});
+
+test("v2 workspace checkpoints accept a supported snapshot above 16 MiB", async t => {
+  const entries = Array.from({ length: 4400 }, (_, index) => ({
+    path: "a/".repeat(1900) + index, fingerprint: "a".repeat(64)
+  }));
+  const snapshot = { entries: [...entries, { path: "module.js", fingerprint: "worker" }] };
+  const replay = verificationReplay(t, { captureWorkspace: () => snapshot }, { entries });
+  assert.equal((await replay.run()).classification, "passed");
+  assert.ok(fs.statSync(path.join(replay.jobDir, "runtime", "verification-worker-0.json")).size > 16 * 1024 * 1024);
+  assert.equal((await replay.run()).classification, "passed");
 });
 
 function verificationDependencies() {

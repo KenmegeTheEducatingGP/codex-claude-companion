@@ -27,17 +27,21 @@ export function workerEnvironment(options, family) {
   const extra = options.workerEnv ?? {};
   const allowed = family === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
   if (!extra || typeof extra !== "object" || Array.isArray(extra) ||
-      Object.entries(extra).some(([key, value]) => key !== allowed || typeof value !== "string" ||
-        value.length > 4096 || !path.isAbsolute(value))) {
-    throw new Error("workerEnv must contain only the worker family's absolute account home path");
+      Object.entries(extra).some(([key, value]) => key !== allowed || (value !== null &&
+        (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value))))) {
+    throw new Error("workerEnv must contain only the worker family's absolute account home path or null");
   }
   const env = buildMinimalWorkerEnv(options.environment ?? process.env);
   if (family === "codex") {
     delete env.CLAUDE_CONFIG_DIR;
+  }
+  if (family === "codex" || (Object.hasOwn(extra, allowed) && extra[allowed] !== (env[allowed] || null))) {
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
     delete env.ANTHROPIC_API_KEY;
   }
-  return { ...env, ...extra };
+  if (extra[allowed] === null) delete env[allowed];
+  else if (Object.hasOwn(extra, allowed)) env[allowed] = extra[allowed];
+  return env;
 }
 
 export function deriveTmuxSessionName(jobId) {
@@ -116,7 +120,8 @@ export function isZombieOnlyGroup(pid, table) {
     const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(row);
     if (!match) return false;
     if (Number(match[1]) !== pid) continue;
-    if (!match[2].startsWith("Z")) return false;
+    // A multithreaded leader (l) can be a zombie while a sibling still runs.
+    if (!match[2].startsWith("Z") || match[2].includes("l")) return false;
     found = true;
   }
   return found;
@@ -127,7 +132,7 @@ function processTreeAlive(pid, checkZombies = false) {
   try {
     process.kill(process.platform === "win32" ? pid : -pid, 0);
     if (checkZombies && process.platform === "linux") {
-      const table = spawnSync("/bin/ps", ["-eo", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
+      const table = spawnSync("/bin/ps", ["-eL", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
       if (!table.error && table.status === 0 && isZombieOnlyGroup(pid, table.stdout)) return false;
     }
     return true;

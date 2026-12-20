@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { resolveCliRouting } from "../scripts/lib/bridge-cli-routing.mjs";
+import { resolveCliRouting, resolveWorkerEnvironment } from "../scripts/lib/bridge-cli-routing.mjs";
+import { workerEnvironment } from "../scripts/lib/tmux-executor.mjs";
 import { handleBridgeCommand } from "../scripts/lib/bridge-cli.mjs";
 import {
   appendBridgeEvent,
@@ -190,6 +191,28 @@ test("bad config and incompatible v1 flags fail before state creation", async ()
   );
 });
 
+for (const [family, key] of [["codex", "CODEX_HOME"], ["claude", "CLAUDE_CONFIG_DIR"]]) {
+  test(`v2 pins the ${family} worker home across recovery, including default and extension selection`, async () => {
+    const request = { worker: { family } };
+    const inherited = path.join(base, "inherited");
+    const selected = path.join(base, "selected");
+    const environment = { [key]: path.join(base, "recovery"), CLAUDE_CODE_OAUTH_TOKEN: "recovery" };
+    const extension = { name: "account", hooks: {
+      selectAccount: () => ({ label: "selected", env: { [key]: selected } })
+    } };
+    for (const [source, extensions, home] of [
+      [{}, [], null], [{ [key]: inherited }, [], inherited], [{ [key]: inherited }, [extension], selected]
+    ]) {
+      const workerEnv = await resolveWorkerEnvironment(extensions, request, source);
+      assert.deepEqual(workerEnv, { [key]: home });
+      const restored = workerEnvironment({ environment, workerEnv }, family);
+      assert.equal(restored[key], home ?? undefined);
+      assert.equal(restored.CLAUDE_CODE_OAUTH_TOKEN, undefined);
+    }
+    assert.equal(workerEnvironment({ environment }, family)[key], environment[key]);
+  });
+}
+
 for (const originFamily of ["codex", "claude"]) {
   test(`delegate persists v2 ${originFamily} origin with opposite worker`, async () => {
     const stateRoot = fs.mkdtempSync(path.join(base, `state-${originFamily}-`));
@@ -241,7 +264,7 @@ for (const originFamily of ["codex", "claude"]) {
     assert.notEqual(request.worker.family, request.verification.family);
     assert.equal(spec.schemaVersion, 2);
     assert.deepEqual(spec.extensions, []);
-    assert.deepEqual(spec.workerEnv, {});
+    assert.deepEqual(spec.workerEnv, { [request.worker.family === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]: null });
     assert.equal(spec.liveOrigin, false);
     let status = "";
     await handleBridgeCommand(

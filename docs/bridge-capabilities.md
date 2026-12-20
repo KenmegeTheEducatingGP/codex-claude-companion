@@ -222,4 +222,8 @@ Product identity and compatibility policy are frozen separately in [Bridge ident
 
 The v2 work extends delegation from Codex to Claude and from Claude to Codex. The `host` profile leaves permission settings to the worker's host; it is not an independent permission grant. Invalid configuration, extension loading or policy failures must stop job creation; recovery revalidates recorded extension and account choices. A live origin waiter prints the result before acknowledging it; otherwise durable delivery permits later retrieval. Claude origins must not be resumed as Codex threads. Verification uses the opposite family: Codex for a Claude worker and a fresh Claude verifier for a Codex worker, alongside repository checks and extension gates. A failed or unavailable verifier is not a success. These are the unreleased 1.3.0 candidate contracts; validate the final integrated artifacts before publication.
 
+At delegation, v2 records the selected worker account home, including the choice to use the CLI default. Recovery and repair reuse that selection. The broker stores no credentials in this selection. Older jobs without a saved selection retain their original environment inheritance.
+
+Each verification attempt saves the worker workspace before checks, then saves the check results and the workspace the verifier received. If review is interrupted, recovery compares the workspace with that second snapshot before resuming. A change during the interruption fails verification. An incomplete checkpoint produces a failed verdict so the origin can still retrieve the result.
+
 See [runtime compatibility](bridge-runtime-compatibility.md) for examples and recovery details.

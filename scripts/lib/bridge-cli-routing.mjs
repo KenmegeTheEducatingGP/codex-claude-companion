@@ -63,7 +63,7 @@ export async function resolveCliRouting(options, env = process.env) {
   };
 }
 
-export async function resolveWorkerEnvironment(extensions, request) {
+export async function resolveWorkerEnvironment(extensions, request, environment = process.env) {
   const family = request.worker.family;
   const account = await selectExtensionAccount(extensions, { family, request, rateLimit: null });
   const allowedKey = family === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
@@ -71,7 +71,11 @@ export async function resolveWorkerEnvironment(extensions, request) {
   if (Object.keys(env).some((key) => key !== allowedKey)) {
     throw new Error(`Account selection for ${family} may only set ${allowedKey}`);
   }
-  return env;
+  // An explicit null pins the CLI's default home across broker restarts.
+  // A missing key still means ambient inheritance for legacy jobs.
+  const workerEnv = { [allowedKey]: env[allowedKey] ?? (environment[allowedKey] || null) };
+  workerEnvironment({ workerEnv, environment }, family);
+  return workerEnv;
 }
 
 // Resolve the account first. A different account can expose a different model
