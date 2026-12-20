@@ -49,9 +49,11 @@ export function buildBridgeWorkerPrompt({ request, userPrompt }) {
     "summary (string), filesChanged (string[]), commandsRun ({command,status,exitCode}[]),",
     "testsRun ({command,status,summary}[]), findings ({title,detail}[]), and blockers ({title,detail}[]).",
     ...(request.schemaVersion === 2 ? [
-      "filesChanged must include every workspace-relative path whose contents, type, existence, or regular-file permissions this worker changed during this job.",
-      "Include permission-only changes such as chmod +x even when the file contents are unchanged.",
-      "Exclude files you only inspected and pre-existing changes you did not modify. Use [] if you changed nothing."
+      "filesChanged must include exactly the workspace-relative paths with net changes you made to contents, type, existence, or regular-file permissions in the Git workspace snapshots.",
+      "Each snapshot covers tracked files and non-ignored untracked files. Compare the start and end of your work, including additions and deletions.",
+      "Include permission-only changes such as chmod +x for those paths, even if a tracked file matches an ignore rule.",
+      "For untracked files that Git ignores in both snapshots, describe relevant work in summary instead of filesChanged.",
+      "Exclude files you only inspected, edits you reverted, and pre-existing changes you did not modify. Use [] if no visible changes remain."
     ] : [
       "filesChanged must contain only workspace-relative paths whose contents, type, or existence this worker actually changed during this job.",
       "Do not list files merely reviewed, inspected, or already dirty before the job; use [] when this worker made no file changes."

@@ -93,6 +93,49 @@ for (const [worker, verifier] of [
     assert.deepEqual(reported.attempts[0].integrity.changedPaths, ["check.sh"]);
   });
 
+  test(`v2 ${worker} reports only net changes visible in the Git snapshots`, {
+    skip: process.platform === "win32" && "POSIX executable permissions"
+  }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-ignored-report-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", dir]);
+    fs.mkdirSync(path.join(dir, "build"));
+    fs.writeFileSync(path.join(dir, ".gitignore"), "build/\n");
+    const ignored = "build/check.sh";
+    const tracked = "build/tracked.sh";
+    const untracked = "visible.sh";
+    for (const file of [ignored, tracked, untracked]) {
+      fs.writeFileSync(path.join(dir, file), "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+    }
+    execFileSync("git", ["-C", dir, "add", "-f", ".gitignore", tracked]);
+    const { input, deps } = setup(worker, verifier);
+    input.request.execution.canonicalWorkspacePath = dir;
+    input.beforeWorkspace = captureGitWorkspace(dir);
+    deps.captureWorkspace = captureGitWorkspace;
+    deps.runRepositoryChecks = value => runProductionRepositoryChecks(value, {
+      verificationCommands: [["./build/check.sh"]]
+    });
+    fs.chmodSync(path.join(dir, ignored), 0o755);
+    input.result.summary = "Made the ignored build/check.sh executable.";
+    input.result.filesChanged = [ignored];
+    const invisible = await runBridgeVerification(input, deps);
+    assert.equal(invisible.verification.state, "failed");
+    assert.deepEqual(invisible.attempts[0].integrity.reportedButUnchanged, [ignored]);
+    input.result.filesChanged = [];
+    const ignoredOnly = await runBridgeVerification(input, deps);
+    assert.equal(ignoredOnly.verification.state, "passed");
+    assert.deepEqual(ignoredOnly.attempts[0].integrity.changedPaths, []);
+
+    for (const file of [tracked, untracked]) fs.chmodSync(path.join(dir, file), 0o755);
+    const omitted = await runBridgeVerification(input, deps);
+    assert.deepEqual(omitted.attempts[0].integrity.unexpectedChanges, [tracked, untracked]);
+    input.result.filesChanged = [tracked, untracked];
+    assert.equal((await runBridgeVerification(input, deps)).verification.state, "passed");
+    fs.chmodSync(path.join(dir, untracked), 0o644);
+    input.result.filesChanged = [tracked];
+    assert.equal((await runBridgeVerification(input, deps)).verification.state, "passed");
+  });
+
   test(`v2 ${worker} uses ${verifier}`, async () => {
     const { input, deps } = setup(worker, verifier);
     const value = await runBridgeVerification(input, deps);

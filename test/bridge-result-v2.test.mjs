@@ -41,6 +41,8 @@ const report = {
 test("v2 result schema requires workers to report permission-only edits", () => {
   const schema = JSON.parse(readFileSync(new URL("../schemas/bridge-result.schema.json", import.meta.url), "utf8"));
   assert.match(schema.$defs.v2.properties.filesChanged.description, /permission-only changes/);
+  assert.match(schema.$defs.v2.properties.filesChanged.description, /net changes/i);
+  assert.match(schema.$defs.v2.properties.filesChanged.description, /untracked files that Git ignores/i);
 });
 
 for (const family of ["claude", "codex"]) {
@@ -48,6 +50,9 @@ for (const family of ["claude", "codex"]) {
     const prompt = buildBridgeWorkerPrompt({ request: request(family), userPrompt: "Make check.sh executable." });
     assert.match(prompt, /filesChanged must include.*workspace-relative.*permissions/);
     assert.match(prompt, /permission-only changes.*chmod \+x/);
+    assert.match(prompt, /net changes/i);
+    assert.match(prompt, /tracked files and non-ignored untracked files/i);
+    assert.match(prompt, /untracked files that Git ignores.*summary/i);
     assert.doesNotMatch(prompt, /only workspace-relative paths whose contents, type, or existence/);
   });
 

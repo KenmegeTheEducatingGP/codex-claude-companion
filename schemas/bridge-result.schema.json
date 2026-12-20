@@ -124,7 +124,7 @@
         "status": { "$ref": "#/$defs/v1/properties/status" },
         "summary": { "$ref": "#/$defs/v1/properties/summary" },
         "filesChanged": {
-          "description": "All workspace-relative paths whose contents, type, existence, or regular-file permissions the worker changed during this job. Include permission-only changes such as making a script executable. Exclude files only inspected or left unchanged. Report an empty array for no edits.",
+          "description": "Workspace-relative paths with net changes by the worker between Git workspace snapshots. Each snapshot includes tracked files and non-ignored untracked files. Report changes to contents, type or existence and regular-file permission-only changes. Describe edits to untracked files that Git ignores in both snapshots in summary instead. Exclude unchanged paths and report an empty array if no visible changes remain.",
           "type": "array",
           "items": { "$ref": "#/$defs/v1/properties/filesChanged/items" }
         },

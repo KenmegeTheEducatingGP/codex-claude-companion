@@ -224,7 +224,9 @@ The v2 work extends delegation from Codex to Claude and from Claude to Codex. Th
 
 At delegation, v2 records the selected worker account home, including the choice to use the CLI default. Recovery and repair reuse that selection. The broker stores no credentials in this selection. Older jobs without a saved selection retain their original environment inheritance.
 
-Both v2 worker families must include permission-only changes in `filesChanged`. For example, after `chmod +x check.sh`, report `["check.sh"]` even when the script’s contents are unchanged. Omitting the path fails verification.
+Both v2 worker families report net changes in `filesChanged`. The bridge compares the workspace before and after the work using `git ls-files --cached --others --exclude-standard`. Each snapshot covers tracked files and non-ignored untracked files. Include additions, deletions, changes to contents or type, and permission-only changes to regular files. Exclude edits you reverted.
+
+For example, after `chmod +x check.sh`, report `["check.sh"]` if the script is tracked or visible to Git as an untracked file. A tracked file still counts inside an ignored directory. If the only edit makes an untracked, ignored `build/check.sh` executable, report `[]` and describe the change in `summary`. An explicit check can run that script even though the snapshots omit it.
 
 Each verification attempt saves the worker workspace before checks, then saves the check results and the workspace the verifier received. If review is interrupted, recovery compares file contents and regular-file permissions with that second snapshot before resuming. A change such as removing a test script’s execute bit fails verification. Incomplete checkpoints and older v2 review checkpoints without permission evidence produce a failed verdict so the origin can still retrieve the result. Existing v1 jobs retain their content-only comparison.
 
