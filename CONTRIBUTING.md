@@ -18,6 +18,8 @@ npm run pack:check
 
 Do not weaken tests to pass. If a regression test exposes a real bug, fix the implementation.
 
+Use `npm test -- tests/runtime.test.mjs` to run the plugin runtime tests in an isolated temporary directory. For tests that start a shared broker, create the workspace with `makeTempDir()` and launch the plugin through `run()` from `tests/helpers.mjs`. Keep the normal teardown assertions. A test-only socket also tells detached brokers to shut down if the owning test file exits before teardown.
+
 ### Testing with coverage
 
 `npm run test:coverage` runs the same complete suite as `npm test` with Node's

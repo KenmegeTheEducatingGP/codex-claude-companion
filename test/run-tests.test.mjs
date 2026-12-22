@@ -6,6 +6,7 @@ import process from "node:process";
 import test from "node:test";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { inspectBrokerProcessIdentity } from "../plugins/codex/scripts/lib/broker-lifecycle.mjs";
 
 const runner = fileURLToPath(new URL("../scripts/run-tests.mjs", import.meta.url));
 
@@ -69,6 +70,55 @@ function isRunning(pid) {
     return false;
   }
   return processState(pid) !== "Z";
+}
+
+for (const [target, signal] of [
+  ["test file", "SIGKILL"], ["node --test", "SIGHUP"],
+  ["run-tests", "SIGTERM"], ["run-tests", "SIGINT"], ["run-tests", "SIGHUP"]
+]) {
+  const wrapped = target === "run-tests";
+  test(`interrupted ${target} (${signal}) leaves no detached broker or app-server`, {
+    skip: process.platform === "win32" ? "POSIX process signals" : false
+  }, async t => {
+    const fixture = fileURLToPath(new URL("../tests/fixtures/interrupt-broker.mjs", import.meta.url));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "br-"));
+    const report = path.join(dir, "ready.json");
+    const child = spawn(process.execPath, [wrapped ? runner : "--test", fixture], {
+      cwd: dir,
+      env: runnerEnv(report, { TMPDIR: dir, TMP: dir, TEMP: dir }),
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { output += chunk; });
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+    let probe;
+    t.after(async () => {
+      if (!exited()) child.kill("SIGKILL");
+      // Even when the regression fails, only reap the exact fixture group.
+      if (probe?.session && inspectBrokerProcessIdentity(probe.session, probe.repo).exact) {
+        process.kill(-probe.session.pid, "SIGTERM");
+        await waitFor(() => !isRunning(probe.session.pid) && !isRunning(probe.server), "fixture cleanup");
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+    await waitFor(() => fs.existsSync(report) || exited(), "broker fixture startup");
+    assert.ok(fs.existsSync(report), output);
+    probe = JSON.parse(fs.readFileSync(report, "utf8"));
+    assert.ok(probe.session, output);
+    for (const pid of [probe.owner, probe.session.pid, probe.server]) {
+      assert.ok(Number.isInteger(pid) && pid > 1 && pid !== process.pid);
+    }
+    assert.equal(probe.parent, probe.session.pid);
+    assert.ok(inspectBrokerProcessIdentity(probe.session, probe.repo).exact);
+    assert.ok(isRunning(probe.server));
+    if (target === "test file") process.kill(probe.owner, signal); // No exit handlers can run.
+    else child.kill(signal);
+    await waitFor(exited, "interrupted test runner");
+    assert.notEqual(child.exitCode, 0, output);
+    await waitFor(() => !isRunning(probe.owner) && !isRunning(probe.session.pid) &&
+      !isRunning(probe.server), "test owner, broker and fake app-server to exit", 5000);
+    if (wrapped) assert.equal(fs.existsSync(path.dirname(probe.repo)), false);
+  });
 }
 
 test("run-tests lets node --test discover the suite and removes the private temporary root", (t) => {
