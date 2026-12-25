@@ -1,14 +1,14 @@
 # Codex-Claude Bridge contracts
 
 This document describes the Codex-Claude Bridge contract shipped in
-`codex-claude-companion@1.2.0`.
+`codex-claude-companion` 1.3.0. Schema v1 retains the 1.2.0 contract.
 
-`codex-claude-companion@1.2.0` is the current stable release on npm
+`codex-claude-companion@1.3.0` is the current stable release on npm
 dist-tag `latest`. The earlier stable `codex-plugin-cc@1.1.1` package does not contain
 this work.
 
-For unreleased v2, `host` leaves model, effort and permissions to the host
-unless routing or the caller supplies them. Legacy v1 `standard` and review
+In schema v2, `host` leaves permissions to the host. The host also selects
+the model and effort unless routing or the caller supplies them. Legacy v1 `standard` and review
 command defaults below are separate policies. See [v2 effort validation](bridge-migration.md#the-config-file).
 
 Run `codex-claude bridge-doctor --models --json` to inspect the current
@@ -48,7 +48,7 @@ queued during the terminal-result race can remain unacknowledged.
 The blocking CLI contract is machine-consumable: `delegate --wait` and `wait`
 return `0` only for completed, independently verified, origin-acknowledged work;
 `3` for terminal failure or an unmet verification/delivery gate; and `4` when a
-pending Claude question requires input. A timeout is an operational error and
+pending worker question requires input. A timeout is an operational error and
 returns a nonzero process exit with a diagnostic.
 
 ## Exact meaning of `trusted-autonomous`
@@ -218,9 +218,18 @@ Cancellation is two-phase in the durable ledger: `cancel_requested` records call
 
 Product identity and compatibility policy are frozen separately in [Bridge identity and migration](bridge-migration.md).
 
-## Unreleased: bidirectional schema v2
+## Bidirectional delegation in schema v2
 
-The v2 work extends delegation from Codex to Claude and from Claude to Codex. The `host` profile leaves permission settings to the worker's host; it is not an independent permission grant. Invalid configuration, extension loading or policy failures must stop job creation; recovery revalidates recorded extension and account choices. A live origin waiter prints the result before acknowledging it; otherwise durable delivery permits later retrieval. Claude origins must not be resumed as Codex threads. Verification uses the opposite family: Codex for a Claude worker and a fresh Claude verifier for a Codex worker, alongside repository checks and extension gates. A failed or unavailable verifier is not a success. These are the unreleased 1.3.0 candidate contracts; validate the final integrated artifacts before publication.
+Schema v2 supports durable jobs from Codex to Claude and from Claude to Codex.
+The `host` profile leaves permission settings to the worker’s host. The CLI
+rejects invalid configuration and extension loading errors before creating
+a job. Recovery rechecks recorded extensions and account choices.
+
+A live waiter prints the result before acknowledging it. A Claude origin
+uses its session or the durable inbox. The bridge never tries to resume it
+as a Codex thread. Codex verifies Claude workers, and a fresh Claude verifier
+checks Codex workers. Verification requires the repository checks, extension
+gates and independent review to pass.
 
 At delegation, v2 records the selected worker account home, including the choice to use the CLI default. Recovery and repair reuse that selection. The broker stores no credentials in this selection. Older jobs without a saved selection retain their original environment inheritance.
 

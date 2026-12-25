@@ -6,7 +6,7 @@
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen.svg)](#requirements)
 
-## 1.3.0 release candidate: delegate in either direction
+## Delegate in either direction with 1.3.0
 
 Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
 the Codex and Claude model choices, and the effort levels each CLI advertises.
@@ -14,7 +14,11 @@ Add `--json` for scripts. The command reads the Codex model catalog and Claude
 Code's startup settings without starting a model turn or resuming jobs.
 An advertised model still requires access on the active account.
 
-The 1.3.0 candidate is unreleased. Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. Run these from the origin session in a Git checkout with both CLIs and tmux available. Replace the prompt and verification command for your repository:
+Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. The
+bridge runs your repository checks and uses the opposite family to verify
+the worker’s result. Run the matching example from the origin session in a
+Git checkout with both CLIs and tmux available. Replace the prompt and
+verification command with ones suited to your repository.
 
 ```sh
 codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
@@ -30,7 +34,9 @@ codex-claude delegate --schema-version 2 --origin-family claude --worker-family 
 
 For a Claude origin, `delegate`, `wait` and `status` use `--thread-id` first, then `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` in that order. The companion session hook exports the last one. If none is set, pass the same Claude session UUID with `--thread-id` on each command. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
 
-The following overview describes the published 1.2.0 Codex-to-Claude baseline; v2 adds the reverse direction.
+### Codex to Claude in schema v1
+
+The original 1.2.0 workflow remains available.
 
 > A durable Codex-to-Claude control plane with tmux process ownership, recovery,
 > collaboration, result delivery, and independent verification.
@@ -40,7 +46,8 @@ The following overview describes the published 1.2.0 Codex-to-Claude baseline; v
 **Identity:** this is an independent community project by Kennedy Umege. It is
 not affiliated with or endorsed by OpenAI or Anthropic. OpenAI's
 `openai/codex-plugin-cc` is a Claude Code plugin that invokes Codex; this project
-runs in the opposite direction, letting Codex supervise durable Claude workers.
+lets Codex supervise durable Claude workers and, with schema v2, lets Claude
+supervise Codex workers.
 This project was renamed from `codex-plugin-cc` to `codex-claude-companion` to
 avoid confusion with OpenAI's plugin of that name; the legacy `codex-plugin-cc`
 npm package is deprecated and forwards here. See
@@ -71,7 +78,7 @@ structured output fails closed.
 
 ## 60-Second Quickstart
 
-`codex-claude-companion@1.2.0` is the current stable release on npm
+`codex-claude-companion@1.3.0` is the current stable release on npm
 dist-tag `latest`. Install the stable bridge:
 
 ```bash
@@ -84,7 +91,7 @@ codex-claude bridge-doctor --json
 Or pin this release explicitly:
 
 ```bash
-npm install -g codex-claude-companion@1.2.0
+npm install -g codex-claude-companion@1.3.0
 codex-claude enable
 codex-claude doctor
 codex-claude bridge-doctor --json
@@ -93,7 +100,7 @@ codex-claude bridge-doctor --json
 `codex-plugin-cc@1.1.1` was the last stable release before the durable bridge.
 Upgrading from `1.2.0-rc.1` automatically migrates the job-state index once;
 jobs from older versions keep their summaries. Both executable names remain
-supported. See [the release notes](https://github.com/Kenmege/codex-claude-companion/blob/v1.2.0/RELEASE_NOTES_v1.2.0.md).
+supported. See [the 1.3.0 release notes](https://github.com/Kenmege/codex-claude-companion/blob/v1.3.0/RELEASE_NOTES_v1.3.0.md).
 
 For source development or an unpublished-commit test:
 
@@ -141,11 +148,11 @@ non-writing headless work.
 `delegate --wait` and `wait` use stable orchestration exit codes: `0` means the
 worker completed, independent verification passed, and origin delivery was
 acknowledged; `3` means the terminal job failed or did not satisfy verification
-and delivery; `4` means Claude has a pending question that needs a reply. A wait
+and delivery. Exit code `4` means the worker has a pending question. A wait
 timeout is an operational error and exits nonzero with a diagnostic.
 
-Run `wait` from the Codex session that delegated the job (its `CODEX_THREAD_ID`
-equals the job's origin thread) to receive the result there: that `wait` holds
+Run `wait` from the Codex thread or Claude session that delegated the job.
+For live delivery, the originating session's `wait` holds
 the job's waiter lease and prints the result, in plain text as well as in
 `--json`, and acknowledges the delivery only after the output was written. Any
 other caller only observes. If the origin was busy and no `wait` was running, the
@@ -420,7 +427,7 @@ you know up-front whether the budget cap will apply.
 
 The bridge contracts now have a schemaVersion 2 that describes delegation in
 both directions: Codex to Claude, and Claude to Codex. The verifier is always
-the other family. The v2 CLI selects these contracts explicitly; existing 1.x
+the other family. The v2 CLI selects these contracts explicitly; existing v1
 jobs remain readable and retain their original schema during recovery.
 
 - **`host` profile.** For a schemaVersion 2 request, `host` passes no

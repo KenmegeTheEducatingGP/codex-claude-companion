@@ -585,6 +585,25 @@ test("release runbooks require npm trusted publishing without long-lived tokens"
   assert.match(checklist, /allowed action[^\n]*npm publish/i);
 });
 
+test("1.3.0 is stable in the documentation and npm publication still needs the owner", () => {
+  const checklist = read("docs/NPM_PUBLISH_CHECKLIST.md");
+  assert.match(checklist, /Publishing 1\.3\.0 on npm requires the owner's explicit instruction\./);
+  assert.match(checklist, /After stable publication, the default version and `latest` must be `1\.3\.0`/);
+  const changes = read("CHANGELOG.md").split("## [1.2.0] — 2026-10-18")[0];
+  assert.match(changes, /^## \[1\.3\.0\] — 2026-12-\d{2}$/m);
+  assert.match(changes, /Stable release with durable schema v2 jobs from Codex to Claude and from\s+Claude to Codex/);
+  assert.doesNotMatch(changes, /\[Unreleased\]|arrive in a later change/i);
+  assert.match(checklist, /current release target is `1\.3\.0` \(stable\)/);
+  for (const file of [
+    "README.md", "RELEASE_NOTES_v1.3.0.md",
+    "docs/bridge-capabilities.md", "docs/bridge-migration.md", "docs/bridge-runtime-compatibility.md"
+  ]) {
+    const source = read(file);
+    assert.match(source, /`codex-claude-companion@1\.3\.0` is the current stable release on npm\s+dist-tag `latest`/, file);
+    assert.doesNotMatch(source, /1\.3\.0[^\n]*(?:unreleased|draft|candidate)|(?:unreleased|draft|candidate)[^\n]*1\.3\.0/i, file);
+  }
+});
+
 test("README release docs do not pin stale package versions", () => {
   const readme = read("README.md");
   assert.doesNotMatch(readme, /package\.json` version `\d+\.\d+\.\d+`/);

@@ -10,9 +10,11 @@ import {
   appendBridgeEvent,
   getBridgeBrokerAuthority,
   readBridgeRequest,
-  resolveBridgeJobDir
+  resolveBridgeJobDir,
+  transitionBridgeJob,
+  writeBridgeResult
 } from "../scripts/lib/bridge-state.mjs";
-import { readWaiterLease } from "../scripts/lib/bridge-messaging.mjs";
+import { claimDelivery, readWaiterLease } from "../scripts/lib/bridge-messaging.mjs";
 import { readBridgeBrokerSpec } from "../scripts/lib/bridge-broker.mjs";
 
 const base = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cli-v2-"));
@@ -295,6 +297,45 @@ for (const originFamily of ["codex", "claude"]) {
 }
 
 for (const originFamily of ["codex", "claude"]) {
+  for (const inline of [true, false]) {
+    test(`${inline ? "delegate --wait" : "wait"} names the ${originFamily} origin in plain text`, async () => {
+      const stateRoot = fs.mkdtempSync(path.join(base, "delivery-"));
+      const scope = ["--state-dir", stateRoot, "--thread-id", "00000000-0000-4000-8000-000000000001"];
+      const output = [];
+      let jobId;
+      const deps = {
+        write: (text) => output.push(text),
+        discoverBrokerPid: () => null,
+        spawnDetached: () => 4242,
+        afterBrokerSpawn: (spawn) => {
+          jobId = spawn.jobId;
+          const { origin, worker } = readBridgeRequest(jobId, { stateRoot });
+          const broker = { stateRoot, brokerAuthority: getBridgeBrokerAuthority(jobId, { stateRoot }) };
+          // A launch failure gives the waiter a terminal result without running a vendor CLI.
+          transitionBridgeJob(jobId, "failed", { error: "Launch failed" }, broker);
+          writeBridgeResult(jobId, {
+            schemaVersion: 2, jobId, workerFamily: worker.family, workerSessionId: null,
+            status: "failed", summary: "Launch failed", plan: null, filesChanged: [],
+            commandsRun: [], testsRun: [], findings: [], blockers: [], artifactPaths: [],
+            exitStatus: { code: 1, signal: null }
+          }, broker);
+          assert.equal(claimDelivery(jobId, { origin, route: "waiter" }, broker).accepted, true);
+        }
+      };
+      const delegated = await handleBridgeCommand("delegate", [
+        ...scope, "--schema-version", "2", "--origin-family", originFamily,
+        "--path", base, "--repo-root", base, "--prompt", "work", "--verify-command", '["true"]',
+        "--claude", process.execPath, "--codex", process.execPath, "--tmux", process.execPath,
+        ...(inline ? ["--wait"] : ["--live-origin"])
+      ], deps);
+      assert.equal(delegated, inline ? 3 : 0);
+      if (!inline) assert.equal(await handleBridgeCommand("wait", [jobId, ...scope], deps), 3);
+      assert.equal(output.at(-1).split("\n")[0], originFamily === "claude"
+        ? "Bridge results delivered to this Claude session:"
+        : "Bridge results delivered to this Codex thread:");
+    });
+  }
+
   for (const matches of [true, false]) {
     test(`wait ${originFamily} ${matches ? "matching" : "different"} origin ${matches ? "holds" : "does not hold"} waiter lease`, async () => {
       const stateRoot = fs.mkdtempSync(path.join(base, "wait-"));

@@ -7,12 +7,12 @@ real:
 npm install -g codex-claude-companion
 ```
 
-The current release target is `1.2.0` (stable). This checkout prepares the
-release; publication requires Kennedy's separate explicit instruction.
+The current release target is `1.3.0` (stable).
+Publishing 1.3.0 on npm requires the owner's explicit instruction.
 Historically, Kennedy approved the `1.2.0-rc.1` npmjs prerelease on 2026-07-19.
 That approval does not authorize this stable release.
 
-## Current Registry Facts
+## Historical registry check for 1.2.0
 
 Checked on 2026-10-18 during release preparation:
 
@@ -52,11 +52,19 @@ Registry state can change. Re-run the checks immediately before publishing.
 
 ## Pre-Publish Verification
 
-Run locally:
+Before tagging 1.3.0, check the exact release files.
+
+- [ ] Confirm the package identity, trusted publisher and owner’s instruction.
+- [ ] Check lint, tests, coverage, Windows smoke, package contents and independent review on the final revision.
+- [ ] Exercise both v2 directions, live and detached delivery, opposite-family verification and v1 recovery. Inspect the results and receipts.
+- [ ] Preserve upstream attribution and the 1.2.0 release history.
+
+Run locally and record the current dist-tags before publication.
 
 ```bash
 npm run check
 npm run pack:check
+npm view codex-claude-companion dist-tags --json --registry=https://registry.npmjs.org
 npm view codex-claude-companion --registry=https://registry.npmjs.org
 npm view codex-claude-companion@<version> version --registry=https://registry.npmjs.org
 ```
@@ -70,16 +78,16 @@ Expected before publishing a new version:
   target version has not already been published.
 
 In addition to the dry run, create and inspect a real tarball in a throwaway
-directory. Install that tarball, then prove both binaries, the bridge broker,
-and the packaged Codex delivery adapter are present and executable/importable.
+directory. Install that tarball, then check both `codex-claude` and `codex-claude-review`.
+Confirm the bridge broker runs and the packaged Codex delivery adapter imports.
 Run `codex-claude bridge-doctor --json` from the packed install and confirm no
-broker, Claude worker, or `ccb-*` tmux session remains after the smoke test.
+broker, worker or `ccb-*` tmux session remains after the smoke test.
 
 ## Publish
 
 1. Confirm `package.json`, `package-lock.json`, and `.codex-plugin/plugin.json`
    versions match.
-2. For stable `1.2.0`, confirm the workflow selects npm dist-tag `latest`.
+2. For stable `1.3.0`, confirm the workflow selects npm dist-tag `latest`.
    Prerelease versions select `next`. A stable publication does not move `next`
    automatically; verify both tags against their recorded pre-publish state.
 3. Push a semver tag matching the package version exactly:
@@ -125,7 +133,7 @@ node --check node_modules/codex-claude-companion/scripts/bridge-broker.mjs
 node --check node_modules/codex-claude-companion/plugins/codex/scripts/app-server-broker.mjs
 ```
 
-For `1.2.0`, verify the version and dist-tags explicitly:
+For `1.3.0`, verify the version and dist-tags explicitly:
 
 ```bash
 npm view codex-claude-companion version --registry=https://registry.npmjs.org
@@ -133,10 +141,9 @@ npm view codex-claude-companion dist-tags --json --registry=https://registry.npm
 npm view codex-claude-companion@next version --registry=https://registry.npmjs.org
 ```
 
-After stable publication, the default version and `latest` must be `1.2.0`.
-Unless separately changed, `next` remains at its pre-publish value
-(`1.2.0-rc.1` at the preparation check). These are post-publication expectations,
-not a claim that this preparation has changed the registry.
+After stable publication, the default version and `latest` must be `1.3.0`.
+Compare `next` with its recorded pre-publish value. It should be unchanged
+unless the owner separately instructed a change.
 
 Then verify the global install path:
 
@@ -158,13 +165,3 @@ npm package versions cannot be overwritten. If a bad version is published:
 
 2. Publish a fixed patch version.
 3. Edit the GitHub Release notes to point users to the fixed version.
-
-## Unreleased 1.3.0 preparation
-
-Treat the 1.3.0 version metadata as development only. Before any separately authorized publication, verify the exact integrated artifacts, v1 recovery, both v2 directions, opposite-family verification, clean install and both executable names. Preserve the historical 1.2.0 release record and upstream attribution. No release, tag, test pass or publish is implied by this checklist.
-
-- [ ] Check the exact candidate version and package contents with a clean install; exercise both executable names.
-- [ ] Run the documented lint, test, coverage, Windows smoke and pack checks on the final candidate and record results.
-- [ ] Exercise both directions, live and detached delivery, recovery and v1 compatibility; inspect results and receipts.
-- [ ] Complete independent review and required CI on the final bytes; retain attribution and the 1.2.0 historical record.
-- [ ] Obtain the required publication authorization and verify package identity and trusted-publisher configuration before release.
