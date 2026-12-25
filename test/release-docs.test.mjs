@@ -594,6 +594,8 @@ test("1.3.0 is stable in the documentation and npm publication still needs the o
   assert.match(changes, /Stable release with durable schema v2 jobs from Codex to Claude and from\s+Claude to Codex/);
   assert.doesNotMatch(changes, /\[Unreleased\]|arrive in a later change/i);
   assert.match(checklist, /current release target is `1\.3\.0` \(stable\)/);
+  // release.yml copies the notes to the GitHub release page, where a relative link leads nowhere.
+  assert.doesNotMatch(read("RELEASE_NOTES_v1.3.0.md"), /\]\((?!https:\/\/)/);
   for (const file of [
     "README.md", "RELEASE_NOTES_v1.3.0.md",
     "docs/bridge-capabilities.md", "docs/bridge-migration.md", "docs/bridge-runtime-compatibility.md"

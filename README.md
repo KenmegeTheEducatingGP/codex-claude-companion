@@ -148,7 +148,7 @@ non-writing headless work.
 `delegate --wait` and `wait` use stable orchestration exit codes: `0` means the
 worker completed, independent verification passed, and origin delivery was
 acknowledged; `3` means the terminal job failed or did not satisfy verification
-and delivery. Exit code `4` means the worker has a pending question. A wait
+and delivery; `4` means Claude has a pending question that needs a reply. A wait
 timeout is an operational error and exits nonzero with a diagnostic.
 
 Run `wait` from the Codex thread or Claude session that delegated the job.

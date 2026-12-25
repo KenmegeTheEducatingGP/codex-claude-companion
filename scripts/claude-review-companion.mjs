@@ -360,7 +360,7 @@ const COMMAND_USAGE = Object.freeze({
   "run-job": ["codex-claude run-job <review-job-id> [--cwd <dir>] [--job-dir <dir>]", "Run a persisted local review job; this is the internal background-worker entry point."],
   delegate: [
     "codex-claude delegate --thread-id <id> --verify-command '<JSON argv>' [flags] -- <task>",
-    "Create a durable Claude delegation and start its broker.",
+    "Create a durable delegation to Claude or Codex and start its broker.",
     "Key flags: --schema-version 1|2, --origin-family, --worker-family, --thread-id, --turn-id, --task-family, --config, --live-origin, --profile, --model, --effort, --wait, --json",
     "With --wait: exit 0=verified+acknowledged, 3=terminal gate failure, 4=pending Claude question."
   ],

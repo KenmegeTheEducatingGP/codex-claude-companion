@@ -8,7 +8,7 @@ a Claude workerâ€™s result, and a fresh Claude verifier reviews a Codex workerâ€
 result. The receipt records verification and delivery separately.
 
 - Use `delegate --schema-version 2` with `--origin-family`, `--worker-family`,
-  a prompt and a `--verify-command` JSON argv array. The [README](README.md)
+  a prompt and a `--verify-command` JSON argv array. The [README](https://github.com/Kenmege/codex-claude-companion/blob/v1.3.0/README.md)
   shows both directions and how to identify the originating session.
 - Use `--wait` to receive the result in the same command or `--live-origin`
   to return immediately and collect it later with `wait <job-id>`. The waiter
@@ -51,7 +51,7 @@ Upgrading from `1.2.0-rc.1` automatically migrates the job-state index once.
 Jobs from older versions keep their summaries. Both `codex-claude` and
 `codex-claude-review` remain supported. `codex-plugin-cc@1.1.1` was the last stable release before the durable bridge.
 
-See [runtime compatibility](docs/bridge-runtime-compatibility.md) and
-[migration](docs/bridge-migration.md) for configuration and recovery details.
+See [runtime compatibility](https://github.com/Kenmege/codex-claude-companion/blob/v1.3.0/docs/bridge-runtime-compatibility.md) and
+[migration](https://github.com/Kenmege/codex-claude-companion/blob/v1.3.0/docs/bridge-migration.md) for configuration and recovery details.
 
 Codex-Claude Bridge by Kenmege is an independent community project, not affiliated with or endorsed by OpenAI or Anthropic. Upstream notices and attribution remain applicable.

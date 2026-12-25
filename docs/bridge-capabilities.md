@@ -48,7 +48,7 @@ queued during the terminal-result race can remain unacknowledged.
 The blocking CLI contract is machine-consumable: `delegate --wait` and `wait`
 return `0` only for completed, independently verified, origin-acknowledged work;
 `3` for terminal failure or an unmet verification/delivery gate; and `4` when a
-pending worker question requires input. A timeout is an operational error and
+pending Claude question requires input. A timeout is an operational error and
 returns a nonzero process exit with a diagnostic.
 
 ## Exact meaning of `trusted-autonomous`
