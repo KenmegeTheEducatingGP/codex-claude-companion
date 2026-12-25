@@ -11,11 +11,14 @@ function redactText(value) {
 
 function freezeReceipt(receipt) {
   validateBridgeReceiptContract(receipt);
-  Object.freeze(receipt.delivery);
-  Object.freeze(receipt.verification.evidence);
-  Object.freeze(receipt.verification);
-  Object.freeze(receipt.effectiveClaudePermissionArgs);
-  return Object.freeze(receipt);
+  const freeze = (value) => {
+    if (value && typeof value === "object") {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  return freeze(receipt);
 }
 
 function clone(receipt) {
@@ -28,6 +31,19 @@ export function createBridgeReceipt(request, options = {}) {
     throw new TypeError("Bridge receipt requires a request identity");
   }
   const createdAt = (options.now ?? (() => new Date()))().toISOString();
+  if (request.schemaVersion === 2) {
+    const claude = request.worker.family === "claude";
+    return freezeReceipt({
+      schemaVersion: 2, jobId: request.jobId, createdAt, workerState: "accepted", workerError: null,
+      worker: { family: request.worker.family, effective: null },
+      delivery: { state: "pending", route: null, attempts: 0, deliveredAt: null, acknowledgedAt: null, lastError: null },
+      verification: { state: "pending", verifiedAt: null, evidence: [], verifierFamily: request.verification.family, effective: null, integrity: null },
+      profile: request.execution.profile,
+      ...(claude ? { effectiveWorkerArgs: structuredClone(request.execution.effectiveWorkerArgs) } : { effectiveWorkerParams: structuredClone(request.execution.effectiveWorkerParams) }),
+      routing: structuredClone(request.routing), quota: [], extensions: structuredClone(options.extensions ?? []),
+      continuesJobId: request.task.continuesJobId ?? null, repairs: []
+    });
+  }
   return freezeReceipt({
     schemaVersion: 1,
     jobId: request.jobId,
@@ -41,7 +57,7 @@ export function createBridgeReceipt(request, options = {}) {
   });
 }
 
-export function updateBridgeWorkerReceipt(receipt, workerState, workerError = null) {
+export function updateBridgeWorkerReceipt(receipt, workerState, workerError = null, effective = undefined) {
   if (!WORKER_STATES.has(workerState)) throw new Error(`Unknown bridge worker state ${String(workerState)}`);
   if (workerState === "failed" && (typeof workerError !== "string" || workerError.trim() === "")) {
     throw new Error("failed workerState requires workerError");
@@ -52,6 +68,12 @@ export function updateBridgeWorkerReceipt(receipt, workerState, workerError = nu
   const next = clone(receipt);
   next.workerState = workerState;
   next.workerError = workerState === "failed" ? redactText(workerError).slice(0, 2_000) : null;
+  if (next.schemaVersion === 2) {
+    if (effective !== undefined) next.worker.effective = structuredClone(effective);
+    if (workerState === "completed" && next.worker.effective === null) {
+      throw new Error("Completed worker requires actual effective settings");
+    }
+  }
   return freezeReceipt(next);
 }
 

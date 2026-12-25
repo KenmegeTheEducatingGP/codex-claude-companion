@@ -169,7 +169,11 @@ export async function superviseBridgeJob(options) {
     const cancellation = await observeCancellation(options, snapshot, leaseToken);
     if (cancellation) return cancellation;
 
-    if (snapshot.result) return deliverPersisted(options, snapshot);
+    if (snapshot.result) return await deliverPersisted(options, snapshot);
+    if (!snapshot.dispatch && ["starting", "failed"].includes(snapshot.phase)) {
+      const exit = await options.executor?.readFailedLaunch?.();
+      if (exit) return await persistDeadWorker(options, snapshot, leaseToken, { exit });
+    }
     if (TERMINAL_PHASES.has(snapshot.phase)) {
       if (!snapshot.dispatch) {
         return ambiguous(options.jobId, snapshot, "terminal job has no durable result or attributable worker identity");
@@ -182,23 +186,29 @@ export async function superviseBridgeJob(options) {
           identityClassification: terminalInspection.classification
         });
       }
-      return persistDeadWorker(options, snapshot, leaseToken, terminalInspection);
+      return await persistDeadWorker(options, snapshot, leaseToken, terminalInspection);
     }
     if (snapshot.phase === "accepted") {
       const markStarting = requireFunction(options.stateOperations.markStarting, "stateOperations.markStarting");
       snapshot = await markStarting(options.jobId, leaseToken);
       const launch = requireFunction(options.executor?.launch, "executor.launch");
-      const identity = await launch({
-        jobId: options.jobId,
-        request: structuredClone(snapshot.request),
-        prompt: snapshot.prompt,
-        origin: structuredClone(snapshot.origin)
-      });
+      let identity;
+      try {
+        identity = await launch({
+          jobId: options.jobId,
+          request: structuredClone(snapshot.request),
+          prompt: snapshot.prompt,
+          origin: structuredClone(snapshot.origin)
+        });
+      } catch (error) {
+        if (!error?.attributedLaunchExit) throw error;
+        return await persistDeadWorker(options, snapshot, leaseToken, { exit: error.attributedLaunchExit });
+      }
       assertIdentity(identity);
       const recordDispatch = requireFunction(options.stateOperations.recordDispatch, "stateOperations.recordDispatch");
       snapshot = await recordDispatch(options.jobId, leaseToken, structuredClone(identity));
     } else if (snapshot.phase === "starting" && !snapshot.dispatch) {
-      return recoverStarting(options, snapshot, leaseToken);
+      return await recoverStarting(options, snapshot, leaseToken);
     }
 
     if (snapshot.phase !== "running" || !snapshot.dispatch) {
@@ -215,7 +225,7 @@ export async function superviseBridgeJob(options) {
         identityClassification: inspection.classification
       });
     }
-    return persistDeadWorker(options, snapshot, leaseToken, inspection);
+    return await persistDeadWorker(options, snapshot, leaseToken, inspection);
   } finally {
     await options.stateOperations.releaseSupervisor(options.jobId, leaseToken);
   }

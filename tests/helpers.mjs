@@ -3,12 +3,50 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import net from "node:net";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadBrokerSession, teardownBrokerSession, clearBrokerSession, inspectBrokerProcessIdentity } from "../plugins/codex/scripts/lib/broker-lifecycle.mjs";
 import { terminateProcessTree } from "../plugins/codex/scripts/lib/process.mjs";
 
 const createdTempDirs = [];
 const observedRunContexts = new Map();
+const pluginScripts = fileURLToPath(new URL("../plugins/codex/scripts", import.meta.url));
+const brokerPreload = fileURLToPath(new URL("./broker-owner.cjs", import.meta.url));
+let ownerEndpoint;
+const testParent = process.ppid;
+
+// A detached broker outlives the CLI. Keep a connection to the test file
+// itself so the OS notifies its brokers even when after() cannot run.
+function withBrokerOwner(env) {
+  if (!ownerEndpoint) {
+    const dir = makeTempDir("cbo-");
+    ownerEndpoint = process.platform === "win32"
+      ? `\\\\.\\pipe\\${path.basename(dir)}-${process.pid}`
+      : path.join(dir, "owner");
+    const server = net.createServer(socket => {
+      socket.on("error", () => socket.destroy());
+      socket.unref();
+    });
+    server.listen(ownerEndpoint);
+    server.unref();
+    process.once("exit", () => server.close());
+    // node --test may itself disappear (notably on SIGHUP) without
+    // terminating its test-file child. Stop this file if reparented so it
+    // cannot continue launching brokers after the suite has gone away.
+    if (process.env.NODE_TEST_CONTEXT && process.platform !== "win32") {
+      setInterval(() => {
+        if (process.ppid !== testParent) process.exit(1);
+      }, 250).unref();
+    }
+  }
+  // --import changes how Node 18 runs the extensionless fake codex script.
+  return {
+    ...env,
+    TEST_BROKER_OWNER: ownerEndpoint,
+    NODE_OPTIONS: [env.NODE_OPTIONS, `--require=${JSON.stringify(brokerPreload)}`].filter(Boolean).join(" ")
+  };
+}
 
 export function makeTempDir(prefix = "codex-plugin-test-") {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -151,6 +189,7 @@ export function writeExecutable(filePath, source) {
 }
 
 export function run(command, args, options = {}) {
+  let env = options.env;
   if (options.cwd) {
     // Record the environment the child actually receives. An explicit env
     // object does not inherit omitted keys from the parent process.
@@ -163,10 +202,15 @@ export function run(command, args, options = {}) {
       cwd: options.cwd,
       pluginDataDir
     });
+    // Node options (such as --require) may precede the plugin entry point.
+    if (args.some(arg => typeof arg === "string" && path.dirname(arg) === pluginScripts) &&
+        isRegisteredTempPath(options.cwd)) {
+      env = withBrokerOwner(env ?? process.env);
+    }
   }
   return spawnSync(command, args, {
     cwd: options.cwd,
-    env: options.env,
+    env,
     encoding: "utf8",
     input: options.input,
     shell: process.platform === "win32" && !path.isAbsolute(command),

@@ -35,7 +35,7 @@ migration with alias and rollback tests.
 The public qualifier is **Codex-Claude Bridge by Kenmege**. It is an independent
 community project and is not affiliated with or endorsed by OpenAI or
 Anthropic. OpenAI's `openai/codex-plugin-cc` is a Claude Code-to-Codex plugin;
-this bridge is a Codex-to-Claude control plane. OpenAI-derived plugin manifests,
+the published 1.2.0 bridge is a Codex-to-Claude control plane; unreleased 1.3.0 develops the reverse direction too. OpenAI-derived plugin manifests,
 command conventions, and bundled components retain their applicable copyright
 notices and attribution. Product-owned identity remains separate from upstream
 attribution.
@@ -100,9 +100,8 @@ evidence above.
 ## Contracts schemaVersion 2, the host profile, and the config file
 
 This section covers the contract and configuration layer for delegation in both
-directions: Codex to Claude, as today, and Claude to Codex. The command-line
-flags that use it arrive in a later change; until then every command keeps
-writing the 1.x contracts described above.
+directions: Codex to Claude and Claude to Codex. The CLI accepts schema v2
+flags; existing 1.x jobs retain their original contracts through recovery.
 
 ### Versioned contracts
 
@@ -204,6 +203,7 @@ not read this file. Example:
 }
 ```
 
+- `defaults.maxRepairs` accepts 0 or 1, matching the CLI and broker.
 - `defaults.profile` cannot be `sandbox-autonomous`. `overagePolicy` accepts only
   `stop`: the bridge never continues into overage billing.
 - `reviewLanePolicy` is `host`, `review-readonly`, `standard` or `null` (1.x
@@ -219,13 +219,28 @@ Routing resolves in this order: the config entry for the task family supplies
 the initial values; then the first extension whose `resolveRouting` answers
 overrides, field by field, the fields its answer names, and the other fields keep
 the config values; with neither a config entry nor an answer, the host decides
-and the bridge sends no model or effort. When live Codex model discovery is
-available, a routed effort that the model does not list in
-`supportedReasoningEfforts` is dropped, with an `effort-unsupported` warning,
-which a request keeps in `routing.warnings` (a receipt's routing has the same
-field). The
-model checked is the routed one, else the Codex default model, for a job whose
-worker family is the rule's own, else the request's, else `defaults.workerFamily`.
+and the bridge sends no model or effort.
+
+For a v2 Codex worker with an effort supplied, the launch path checks live
+`model/list` using the selected Codex binary and account before launch. It
+checks the selected model, or the account default if none was selected.
+For a listed model, an unsupported configured effort is dropped with an
+`effort-unsupported` receipt warning. An unsupported explicit `--effort` fails
+before launch. If the server lacks `model/list` or the model is absent from
+its visible catalog, the bridge preserves the selection for the host to
+validate. Discovery errors such as malformed replies and timeouts stop launch.
+Use `codex-claude bridge-doctor --models --json` to check the current host
+before choosing an effort such as `max`, `ultra` or `persistent`.
+See the [app-server documentation](https://learn.chatgpt.com/docs/app-server).
+
+The [OpenAI model guide](https://learn.chatgpt.com/docs/models) includes
+`gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6-luna`. Select
+only a model available to your account. [Claude Code](https://code.claude.com/docs/en/model-config) supports
+rolling `opus`, `sonnet`, and `haiku` aliases, selectable with `--model` as
+shown in its [CLI reference](https://code.claude.com/docs/en/cli-reference).
+Use a full model ID when you need a fixed version. Omit the model to inherit
+the host selection. The legacy Spark shortcut remains for compatibility
+with older hosts. On current Codex installations, replace it with an available ID.
 
 ### Extensions
 
@@ -267,3 +282,7 @@ A release that reads only schemaVersion 1 cannot run a v2 job. Before
 downgrading, settle or cancel the non-terminal v2 jobs (`codex-claude list
 --json`, then `codex-claude cancel <id>`). 1.x jobs stay readable by every
 version, and older versions ignore the config file.
+
+## Unreleased 1.3.0 migration
+
+Schema v2 is additive. Existing v1 jobs retain their original on-disk schema through recovery; do not rewrite in-flight jobs to migrate them. Keep the established command names, state and attribution. Version 1.2.0 remains the historical published baseline; this development version is not a release announcement. See [runtime compatibility](bridge-runtime-compatibility.md) for configuration and examples.

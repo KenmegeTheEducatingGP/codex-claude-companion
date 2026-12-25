@@ -5,6 +5,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { runCommandCapture } from "./process.mjs";
 import { redact } from "./redact.mjs";
+import { collectExtensionGates } from "./bridge-extensions.mjs";
+import { resolveFamilyProfile } from "./bridge-policy.mjs";
 
 // The verifier subprocess inherits only this explicit allowlist of infrastructure
 // variables. An allowlist (rather than a secret-name denylist) guarantees that no
@@ -97,13 +99,13 @@ function git(workspace, args) {
   return outcome.stdout;
 }
 
-function fingerprint(workspace, relative) {
+function fileIdentity(workspace, relative) {
   const file = path.join(workspace, relative);
   try {
-    return crypto.createHash("sha256").update(`symlink:${fs.readlinkSync(file)}`).digest("hex");
+    return { fingerprint: crypto.createHash("sha256").update(`symlink:${fs.readlinkSync(file)}`).digest("hex") };
   } catch (error) {
     if (error?.code === "ENOENT") {
-      return crypto.createHash("sha256").update("missing").digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update("missing").digest("hex") };
     }
     if (error?.code !== "EINVAL" && error?.code !== "UNKNOWN") throw error;
   }
@@ -112,27 +114,29 @@ function fingerprint(workspace, relative) {
     fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   } catch (error) {
     if (error?.code === "ENOENT") {
-      return crypto.createHash("sha256").update("missing").digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update("missing").digest("hex") };
     }
     if (error?.code === "EISDIR" || (process.platform === "win32" && error?.code === "EPERM")) {
       const stat = fs.lstatSync(file);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw error;
-      return crypto.createHash("sha256").update(`other:${stat.mode}:${stat.size}`).digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update(`other:${stat.mode}:${stat.size}`).digest("hex") };
     }
     throw error;
   }
   try {
     const before = fs.fstatSync(fd);
     if (!before.isFile()) {
-      return crypto.createHash("sha256").update(`other:${before.mode}:${before.size}`).digest("hex");
+      return { fingerprint: crypto.createHash("sha256").update(`other:${before.mode}:${before.size}`).digest("hex") };
     }
     const contents = fs.readFileSync(fd);
     const after = fs.fstatSync(fd);
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size ||
+    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size || before.mode !== after.mode ||
         before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) {
       throw new Error(`workspace file changed while fingerprinting: ${relative}`);
     }
-    return crypto.createHash("sha256").update(contents).digest("hex");
+    // Keep the existing digest for old baselines. Read permissions from
+    // the same open file as the contents, never a second path lookup.
+    return { fingerprint: crypto.createHash("sha256").update(contents).digest("hex"), mode: before.mode & 0o7777 };
   } finally {
     fs.closeSync(fd);
   }
@@ -154,7 +158,7 @@ export function captureGitWorkspace(workspace) {
   return {
     entries: files.map((relative) => ({
       path: relative,
-      fingerprint: fingerprint(root, relative),
+      ...fileIdentity(root, relative),
       dirty: dirty.has(relative)
     }))
   };
@@ -208,6 +212,7 @@ function codexVerifierPrompt({ request, result, integrity, repository }) {
     changedPaths: integrity.changedPaths,
     unexpectedChanges: integrity.unexpectedChanges,
     reportedButUnchanged: integrity.reportedButUnchanged,
+    ...(integrity.overwrittenByChecks ? { overwrittenByChecks: integrity.overwrittenByChecks } : {}),
     passed: integrity.passed
   };
   return [
@@ -223,12 +228,7 @@ function codexVerifierPrompt({ request, result, integrity, repository }) {
   ].join("\n");
 }
 
-async function codexReview(codexBinary, { request, result, integrity, repository, attempt }, options = {}) {
-  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-codex-verifier-"));
-  fs.chmodSync(temporary, 0o700);
-  const schemaFile = path.join(temporary, "schema.json");
-  const outputFile = path.join(temporary, "result.json");
-  const schema = {
+const REVIEW_SCHEMA = JSON.stringify({
     type: "object",
     additionalProperties: false,
     required: ["passed", "evidence", "findings"],
@@ -237,8 +237,14 @@ async function codexReview(codexBinary, { request, result, integrity, repository
       evidence: { type: "array", minItems: 1, items: { type: "string" } },
       findings: { type: "array", items: { type: "string" } }
     }
-  };
-  fs.writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
+});
+
+async function codexReview(codexBinary, { request, result, integrity, repository, attempt }, options = {}) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "ccb-codex-verifier-"));
+  fs.chmodSync(temporary, 0o700);
+  const schemaFile = path.join(temporary, "schema.json");
+  const outputFile = path.join(temporary, "result.json");
+  fs.writeFileSync(schemaFile, REVIEW_SCHEMA, { mode: 0o600 });
   const prompt = codexVerifierPrompt({ request, result, integrity, repository });
   const heartbeat = typeof options.onHeartbeat === "function"
     ? setInterval(() => {
@@ -250,8 +256,15 @@ async function codexReview(codexBinary, { request, result, integrity, repository
     : null;
   heartbeat?.unref();
   try {
+    const params = request.schemaVersion === 2 ? resolveFamilyProfile(request.verification.profile, "codex").workerParams : { sandbox: "read-only" };
+    const profileArgs = [...(params.sandbox ? ["--sandbox", params.sandbox] : []), ...(params.approvalPolicy ? ["-c", `approval_policy=${JSON.stringify(params.approvalPolicy)}`] : [])];
+    const env = verifierEnvironment();
+    if (request.schemaVersion === 2 && request.origin?.family === "codex") {
+      if (request.origin.accountHome === null) delete env.CODEX_HOME;
+      else if (request.origin.accountHome) env.CODEX_HOME = request.origin.accountHome;
+    }
     const outcome = await (options.runProcess ?? runCommandCapture)(codexBinary, [
-      "exec", "--ephemeral", "--sandbox", "read-only", "--cd",
+      "exec", "--ephemeral", ...profileArgs, "--cd",
       request.execution.canonicalWorkspacePath, "--output-schema", schemaFile,
       "--output-last-message", outputFile, "-"
     ], {
@@ -259,7 +272,7 @@ async function codexReview(codexBinary, { request, result, integrity, repository
       inputData: prompt,
       timeout: options.timeoutMs,
       maxBuffer: 16 * 1024 * 1024,
-      env: verifierEnvironment()
+      env
     });
     if (outcome.error || outcome.status !== 0 || !fs.existsSync(outputFile)) {
       return {
@@ -278,20 +291,64 @@ async function codexReview(codexBinary, { request, result, integrity, repository
         findings: [String(error?.message ?? error).slice(0, 1_000)]
       };
     }
-    const evidence = Array.isArray(parsed.evidence) && parsed.evidence.length > 0 &&
-      parsed.evidence.every((entry) => typeof entry === "string")
+    const evidence = Array.isArray(parsed?.evidence) && parsed.evidence.length > 0 &&
+      parsed.evidence.every((entry) => typeof entry === "string" && entry.trim())
       ? parsed.evidence
       : null;
+    const valid = parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.passed === "boolean" && Array.isArray(parsed.findings) && parsed.findings.every((item) => typeof item === "string") && Object.keys(parsed).every((key) => ["passed", "evidence", "findings"].includes(key));
     return {
       // The handed schema requires a non-empty evidence array (minItems: 1). A
       // pass claim without that evidence cannot be substantiated, so fail closed.
-      passed: parsed.passed === true && evidence !== null,
+      passed: valid && parsed.passed === true && evidence !== null,
       evidence: evidence ?? ["Codex verifier returned invalid evidence"],
-      findings: Array.isArray(parsed.findings) ? parsed.findings : []
+      findings: Array.isArray(parsed?.findings) ? parsed.findings : []
     };
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     fs.rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
+async function claudeReview(binary, input, options) {
+  if (typeof binary !== "string" || !path.isAbsolute(binary)) return { passed: false, evidence: ["Claude verifier unavailable"], findings: [] };
+  const { request } = input;
+  const profile = resolveFamilyProfile(request.verification.profile, "claude");
+  const env = verifierEnvironment();
+  if (request.origin?.family === "claude") {
+    const home = request.origin.accountHome;
+    // Only the Claude process can inherit Claude's existing login, and only
+    // from the originating home. Repository checks and gates stay isolated.
+    if (home === (process.env.CLAUDE_CONFIG_DIR ?? null)) {
+      for (const key of ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"]) {
+        if (process.env[key]) env[key] = process.env[key];
+      }
+    }
+    if (home) env.CLAUDE_CONFIG_DIR = home;
+    else delete env.CLAUDE_CONFIG_DIR;
+  }
+  const prompt = codexVerifierPrompt(input).replace("Claude implementation worker", "Codex implementation worker") + '\nReturn only JSON with boolean passed, nonempty string array evidence, and string array findings.';
+  let outcome;
+  try {
+    outcome = await (options.runProcess ?? runCommandCapture)(binary, [
+      "-p", "--output-format", "json", "--json-schema", REVIEW_SCHEMA, ...profile.workerArgs
+    ], {
+      cwd: request.execution.canonicalWorkspacePath, timeout: options.timeoutMs,
+      maxBuffer: 16 * 1024 * 1024, env, inputData: prompt
+    });
+  } catch (error) {
+    outcome = { status: null, error };
+  }
+  if (outcome.error || outcome.status !== 0) return { passed: false, evidence: ["Claude verifier process failed"], findings: [processDiagnostics(outcome)] };
+  try {
+    const envelope = JSON.parse(outcome.stdout);
+    if (envelope.is_error === true) throw new Error("invalid Claude response");
+    const report = Object.hasOwn(envelope, "structured_output")
+      ? envelope.structured_output
+      : JSON.parse(envelope.result);
+    if (!report || Array.isArray(report) || typeof report !== "object" || typeof report.passed !== "boolean" || !Array.isArray(report.evidence) || !report.evidence.length || !report.evidence.every((item) => typeof item === "string" && item.trim()) || !Array.isArray(report.findings) || !report.findings.every((item) => typeof item === "string") || Object.keys(report).some((key) => !["passed", "evidence", "findings"].includes(key))) throw new Error("invalid verifier report");
+    return report;
+  } catch (error) {
+    return { passed: false, evidence: ["Claude verifier returned invalid JSON or report"], findings: [String(error.message)] };
   }
 }
 
@@ -326,15 +383,39 @@ export function createProductionBridgeVerificationDependencies(options) {
   }
   return Object.freeze({
     captureWorkspace: captureGitWorkspace,
-    runRepositoryChecks: (input) => runProductionRepositoryChecks(input, {
-      verificationCommands: options.verificationCommands ?? []
-    }),
+    runRepositoryChecks: async (input) => {
+      const repository = runProductionRepositoryChecks(input, { verificationCommands: options.verificationCommands ?? [] });
+      if (input.request.schemaVersion !== 2) return repository;
+      let gates;
+      try {
+        gates = await collectExtensionGates(options.extensions ?? [], {
+          request: input.request,
+          result: input.result,
+          workspace: input.request.execution.canonicalWorkspacePath
+        });
+      } catch (error) {
+        if (error.reason !== "extension-gate-invalid") throw error;
+        // Persist the failed check so the broker cannot re-run every command
+        // on each heartbeat. Extension diagnostics may contain private data.
+        repository.passed = false;
+        repository.evidence.push(`extension:${error.extension}:${error.reason}`);
+        repository.findings.push(`Extension ${error.extension} could not supply its required checks.`);
+        return repository;
+      }
+      for (const gate of gates) {
+        const outcome = run(gate.argv[0], gate.argv.slice(1), { cwd: gate.cwd, timeout: gate.timeoutSeconds * 1000, env: verifierEnvironment() });
+        repository.evidence.push(`extension:${gate.extension}:${gate.name} exit=${outcome.status ?? "error"}`);
+        if (outcome.error || outcome.status !== 0) { repository.passed = false; repository.findings.push(processDiagnostics(outcome) || "extension gate failed"); }
+      }
+      return repository;
+    },
     runCodexReview: (input) => codexReview(options.codexBinary, input, {
       timeoutMs: verifierTimeoutMs,
       heartbeatMs: verifierHeartbeatMs,
       runProcess: options.runProcess,
       onHeartbeat: options.onVerifierHeartbeat
     }),
+    runClaudeReview: (input) => claudeReview(options.claudeBinary, input, { timeoutMs: verifierTimeoutMs, runProcess: options.runProcess }),
     persistVerification: async ({ jobId, verification, attempts, result }) => {
       await options.recordVerificationAttempts(jobId, {
         schemaVersion: 1,

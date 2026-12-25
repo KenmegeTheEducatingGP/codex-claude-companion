@@ -123,7 +123,11 @@
         "workerFamily": { "enum": ["claude", "codex"] },
         "status": { "$ref": "#/$defs/v1/properties/status" },
         "summary": { "$ref": "#/$defs/v1/properties/summary" },
-        "filesChanged": { "$ref": "#/$defs/v1/properties/filesChanged" },
+        "filesChanged": {
+          "description": "Workspace-relative paths with net changes by the worker between Git workspace snapshots. Each snapshot includes tracked files and non-ignored untracked files. Report changes to contents, type or existence and regular-file permission-only changes. Describe edits to untracked files that Git ignores in both snapshots in summary instead. Exclude unchanged paths and report an empty array if no visible changes remain.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/v1/properties/filesChanged/items" }
+        },
         "commandsRun": { "$ref": "#/$defs/v1/properties/commandsRun" },
         "testsRun": { "$ref": "#/$defs/v1/properties/testsRun" },
         "findings": { "$ref": "#/$defs/v1/properties/findings" },

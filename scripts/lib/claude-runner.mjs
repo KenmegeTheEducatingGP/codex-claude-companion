@@ -4,8 +4,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
+import { reloadBridgeExtensions, checkResolvedModel } from "./bridge-extensions.mjs";
 import { validateBridgeRequestContract } from "./bridge-contracts.mjs";
 import {
   bridgeStreamEnvelope,
@@ -33,8 +35,8 @@ function assertRequest(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("runner request must be an object");
   validateBridgeRequestContract(value);
   if (value.worker?.provider !== "anthropic") throw new Error("runner supports only the anthropic provider");
-  if (!UUID_PATTERN.test(value.execution?.claudeSessionId ?? "")) throw new Error("runner requires a valid Claude session UUID");
-  if (!Array.isArray(value.execution?.effectiveClaudePermissionArgs)) throw new Error("runner requires effective Claude permission args");
+  if (!UUID_PATTERN.test((value.schemaVersion === 2 ? value.execution?.workerSessionId : value.execution?.claudeSessionId) ?? "")) throw new Error("runner requires a valid Claude session UUID");
+  if (!Array.isArray((value.schemaVersion === 2 ? value.execution?.effectiveWorkerArgs : value.execution?.effectiveClaudePermissionArgs))) throw new Error("runner requires effective Claude permission args");
   return value;
 }
 
@@ -55,21 +57,22 @@ function mergeAgents(worker) {
 
 export function buildClaudeRunnerArgs(request) {
   assertRequest(request);
-  const { worker, execution } = request;
+  const { execution } = request;
+  const worker = request.schemaVersion === 2 ? { ...request.worker, ...request.worker.claude } : request.worker;
   const args = [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
     "--replay-user-messages",
-    "--session-id", execution.claudeSessionId,
-    "--model", worker.model,
-    "--effort", worker.effort
+    "--session-id", execution.claudeSessionId ?? execution.workerSessionId
   ];
+  if (worker.model) args.push("--model", worker.model);
+  if (worker.effort) args.push("--effort", worker.effort);
   if (worker.agent) args.push("--agent", worker.agent);
   const agents = mergeAgents(worker);
   if (Object.keys(agents).length > 0) args.push("--agents", JSON.stringify(agents));
   for (const pluginDir of worker.pluginDirs) args.push("--plugin-dir", pluginDir);
   for (const mcpConfig of worker.mcpConfigPaths) args.push("--mcp-config", mcpConfig);
   for (const addDir of worker.addDirs) args.push("--add-dir", addDir);
-  args.push(...execution.effectiveClaudePermissionArgs);
+  args.push(...(execution.effectiveClaudePermissionArgs ?? execution.effectiveWorkerArgs));
   return args;
 }
 
@@ -97,7 +100,7 @@ function writeStreamEnvelope(stream, envelope) {
 function replayedMessageId(line, request, submitted) {
   let event;
   try { event = JSON.parse(line); } catch { return null; }
-  if (event?.type !== "user" || event?.session_id !== request.execution.claudeSessionId) return null;
+  if (event?.type !== "user" || event?.session_id !== (request.execution.claudeSessionId ?? request.execution.workerSessionId)) return null;
   const serialized = JSON.stringify(event);
   for (const messageId of submitted.keys()) {
     if (serialized.includes(`[Codex bridge message ${messageId}]`)) return messageId;
@@ -121,7 +124,7 @@ function redactedProgressText(value) {
 export function progressFromClaudeLine(line, request) {
   let event;
   try { event = JSON.parse(line); } catch { return []; }
-  if (event?.type !== "assistant" || event?.session_id !== request.execution.claudeSessionId) return [];
+  if (event?.type !== "assistant" || event?.session_id !== (request.execution.claudeSessionId ?? request.execution.workerSessionId)) return [];
   const content = Array.isArray(event?.message?.content) ? event.message.content : [];
   const progress = [];
   content.forEach((block, index) => {
@@ -133,7 +136,7 @@ export function progressFromClaudeLine(line, request) {
       if (toolName) message = `Claude invoked ${toolName}`;
     }
     if (!message) return;
-    const stableInput = `${request.execution.claudeSessionId}\n${index}\n${JSON.stringify(block)}`;
+    const stableInput = `${(request.execution.claudeSessionId ?? request.execution.workerSessionId)}\n${index}\n${JSON.stringify(block)}`;
     progress.push({
       progressId: String(block?.id ?? crypto.createHash("sha256").update(stableInput).digest("hex")).slice(0, 128),
       message
@@ -145,7 +148,7 @@ export function progressFromClaudeLine(line, request) {
 export function questionsFromClaudeLine(line, request) {
   let event;
   try { event = JSON.parse(line); } catch { return []; }
-  if (event?.type !== "assistant" || event?.session_id !== request.execution.claudeSessionId) return [];
+  if (event?.type !== "assistant" || event?.session_id !== (request.execution.claudeSessionId ?? request.execution.workerSessionId)) return [];
   const content = Array.isArray(event?.message?.content) ? event.message.content : [];
   const questions = [];
   for (const block of content) {
@@ -167,7 +170,7 @@ export function questionsFromClaudeLine(line, request) {
 }
 
 function requestedPermissionMode(request) {
-  const args = request.execution.effectiveClaudePermissionArgs;
+  const args = (request.execution.effectiveClaudePermissionArgs ?? request.execution.effectiveWorkerArgs);
   const index = args.indexOf("--permission-mode");
   return index >= 0 ? args[index + 1] ?? null : null;
 }
@@ -176,7 +179,7 @@ function permissionModeFromInit(line, request) {
   let event;
   try { event = JSON.parse(line); } catch { return null; }
   if (event?.type !== "system" || event?.subtype !== "init" ||
-      event?.session_id !== request.execution.claudeSessionId) return null;
+      event?.session_id !== (request.execution.claudeSessionId ?? request.execution.workerSessionId)) return null;
   return event.permissionMode ?? event.permission_mode ?? null;
 }
 
@@ -184,7 +187,7 @@ function isAuthoritativeResult(line, request) {
   let event;
   try { event = JSON.parse(line); } catch { return false; }
   return event?.type === "result" &&
-    event?.session_id === request.execution.claudeSessionId;
+    event?.session_id === (request.execution.claudeSessionId ?? request.execution.workerSessionId);
 }
 
 function writeJsonAtomic(file, payload) {
@@ -280,6 +283,12 @@ export async function runClaudeWorker(spec) {
   }
   if (spec.brokerAuthority !== undefined) throw new Error("runner spec must not contain broker authority");
   const request = assertRequest(JSON.parse(fs.readFileSync(spec.requestFile, "utf8")));
+  let extensions = [];
+  if (request.schemaVersion === 2) {
+    const loaded = await reloadBridgeExtensions(spec.extensions ?? []);
+    if (loaded.changed.length) throw new Error("recorded extensions changed");
+    extensions = loaded.extensions;
+  }
   const childEnvironment = consumePrivateEnvironment(spec.environmentFile);
   const promptFile = path.resolve(spec.promptFile);
   const prompt = readPrivateRegularFile(promptFile, "runner promptFile");
@@ -290,7 +299,7 @@ export async function runClaudeWorker(spec) {
   const startedAt = new Date().toISOString();
   const identity = {
     workerPid: process.pid,
-    claudeSessionId: request.execution.claudeSessionId,
+    claudeSessionId: (request.execution.claudeSessionId ?? request.execution.workerSessionId),
     startedAt,
     requestedPermissionMode: requestedPermissionMode(request),
     effectivePermissionMode: null,
@@ -329,36 +338,108 @@ export async function runClaudeWorker(spec) {
     process.once(signal, handler);
   }
   const initialMessageId = crypto.randomUUID();
-  try {
-    await writeStreamEnvelope(child.stdin, bridgeStreamEnvelope(initialMessageId, prompt));
-  } catch (error) {
-    beginTermination("input", error);
-  }
-
+  const modelGateRequired = extensions.some((extension) => typeof extension.hooks.validateResolvedModel === "function");
+  let inputAllowed = !modelGateRequired;
+  let initialSent = false;
+  const sendInitial = async () => {
+    if (initialSent || !inputAllowed || termination || child.stdin.destroyed || child.stdin.writableEnded) return;
+    initialSent = true;
+    try {
+      await writeStreamEnvelope(child.stdin, bridgeStreamEnvelope(initialMessageId, prompt));
+    } catch (error) {
+      beginTermination("input", error);
+    }
+  };
   const submitted = new Map();
   let outputBuffer = "";
+  let actualModel = null;
+  const decoder = new StringDecoder("utf8");
+  let actualEffort = request.worker.effort;
+  let controlMode;
+  const initializeId = crypto.randomUUID();
+  const settingsId = crypto.randomUUID();
+  const control = (request_id, subtype) => writeStreamEnvelope(child.stdin, {
+    type: "control_request", request_id, request: { subtype }
+  }).catch(error => beginTermination("input", error));
+  // Claude Code can report applied settings before the first user message.
+  if (modelGateRequired) {
+    void control(initializeId, "initialize");
+  } else {
+    await sendInitial();
+  }
+  const modelGateTimeout = modelGateRequired ? setTimeout(() => {
+    beginTermination("model-check", new Error("Claude model attestation or decision timed out"));
+  }, Math.min(request.execution.timeoutSeconds * 1000, spec.modelGateTimeoutMs ?? 10_000)) : null;
+  modelGateTimeout?.unref();
+  function attestPermission(mode) {
+    if (!mode || identity.permissionVerification !== "pending") return;
+    identity.claudePid = child.pid;
+    const expected = identity.requestedPermissionMode;
+    identity.effectivePermissionMode = expected === "default" && mode === "manual" ? "default" : mode;
+    identity.permissionVerification = expected === null || expected === identity.effectivePermissionMode
+      ? "verified" : "mismatch";
+    writeJsonAtomic(spec.identityFile, identity);
+    if (identity.permissionVerification === "mismatch") {
+      beginTermination("permission-mismatch", new Error(
+        `effective Claude permission mode ${mode} does not match requested ${expected}`
+      ));
+    }
+  }
+  async function approveLaunch(model, mode) {
+    if (!model || typeof model !== "string" || !mode || typeof mode !== "string") {
+      throw new Error("Claude runtime did not attest resolved model and permissions");
+    }
+    if (actualModel) {
+      if (actualModel !== model) throw new Error("Claude resolved model changed after attestation");
+      return;
+    }
+    actualModel = model;
+    const decision = await checkResolvedModel(extensions, { family: "claude", model, phase: "launch" });
+    if (!decision.ok) throw new Error(`resolved model rejected: ${decision.reason}`);
+    if (termination || child.exitCode !== null || child.signalCode !== null) return;
+    attestPermission(mode);
+    if (termination) return;
+    clearTimeout(modelGateTimeout);
+    inputAllowed = true;
+    await sendInitial();
+  }
+  const rejectModel = error => beginTermination("model-check", error);
   let terminalResultObserved = false;
   child.stdout.on("data", (chunk) => {
     try {
-      fs.writeSync(stdoutFd, chunk);
-      outputBuffer += chunk.toString("utf8");
+      if (!modelGateRequired) fs.writeSync(stdoutFd, chunk);
+      outputBuffer += decoder.write(chunk);
       for (;;) {
         const newline = outputBuffer.indexOf("\n");
         if (newline < 0) break;
         const line = outputBuffer.slice(0, newline);
         outputBuffer = outputBuffer.slice(newline + 1);
-        const effectivePermissionMode = permissionModeFromInit(line, request);
-        if (effectivePermissionMode !== null && identity.permissionVerification === "pending") {
-          identity.claudePid = child.pid;
-          identity.effectivePermissionMode = effectivePermissionMode;
-          identity.permissionVerification = effectivePermissionMode === identity.requestedPermissionMode ? "verified" : "mismatch";
-          writeJsonAtomic(spec.identityFile, identity);
-          if (identity.permissionVerification === "mismatch") {
-            beginTermination("permission-mismatch", new Error(
-              `effective Claude permission mode ${effectivePermissionMode} does not match requested ${identity.requestedPermissionMode}`
-            ));
+        let init;
+        try { init = JSON.parse(line); } catch {}
+        if (modelGateRequired && init?.type === "control_response") {
+          // Never persist control responses. They include account details and raw settings.
+          const reply = init.response;
+          if (reply?.request_id === initializeId && reply.subtype === "success") {
+            controlMode = reply.response?.current_permission_mode;
+            void control(settingsId, "get_settings");
+          } else if (reply?.request_id === settingsId && reply.subtype === "success") {
+            const applied = reply.response?.applied;
+            if (typeof applied?.effort === "string") actualEffort = applied.effort;
+            void approveLaunch(applied?.model, controlMode).catch(rejectModel);
+          }
+          continue;
+        }
+        if (modelGateRequired) fs.writeSync(stdoutFd, line + "\n");
+        if (request.schemaVersion === 2 && init?.type === "system" && init?.subtype === "init") {
+          if (init.session_id !== request.execution.workerSessionId) {
+            if (modelGateRequired) beginTermination("model-check", new Error("Claude init session mismatch"));
+          } else if (modelGateRequired) {
+            void approveLaunch(init.model, permissionModeFromInit(line, request)).catch(rejectModel);
+          } else {
+            actualModel = typeof init.model === "string" && init.model ? init.model : null;
           }
         }
+        if (!modelGateRequired) attestPermission(permissionModeFromInit(line, request));
         if (!terminalResultObserved && isAuthoritativeResult(line, request)) {
           // Claude Code keeps stream-json sessions open while stdin remains
           // writable so callers can send same-session continuation messages.
@@ -394,7 +475,7 @@ export async function runClaudeWorker(spec) {
         if (!messageId) continue;
         const message = submitted.get(messageId);
         writeBridgeInputAck(jobDir, message, {
-          claudeSessionId: request.execution.claudeSessionId,
+          claudeSessionId: (request.execution.claudeSessionId ?? request.execution.workerSessionId),
           observedEventType: "user"
         });
         submitted.delete(messageId);
@@ -406,7 +487,7 @@ export async function runClaudeWorker(spec) {
 
   let pumping = false;
   const pump = async () => {
-    if (pumping || child.stdin.destroyed || child.stdin.writableEnded) return;
+    if (!inputAllowed || !initialSent || termination || pumping || child.stdin.destroyed || child.stdin.writableEnded) return;
     pumping = true;
     try {
       const hasInputCandidate = [inputPaths.stagingDir, inputPaths.queueDir].some((directory) =>
@@ -417,10 +498,11 @@ export async function runClaudeWorker(spec) {
       const authorizedEvents = readBridgeEvents(request.jobId, {
         stateRoot: path.dirname(path.dirname(jobDir))
       });
-      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents);
+      recoverAuthorizedBridgeInput(jobDir, request.jobId, authorizedEvents, request.origin.family ?? "codex");
       for (const message of listPendingBridgeInput(jobDir, request.jobId, {
         authorizedEvents,
-        claudeSessionId: request.execution.claudeSessionId
+        originFamily: request.origin.family ?? "codex",
+        claudeSessionId: (request.execution.claudeSessionId ?? request.execution.workerSessionId)
       })) {
         if (submitted.has(message.messageId)) continue;
         submitted.set(message.messageId, message);
@@ -479,6 +561,8 @@ export async function runClaudeWorker(spec) {
     child.once("error", (error) => resolve({ code: null, signal: null, error: error.message }));
     child.once("close", (code, signal) => resolve({ code, signal, error: null }));
   });
+  if (modelGateTimeout) clearTimeout(modelGateTimeout);
+  if (modelGateRequired && !inputAllowed && !terminationError) terminationError = "Claude runtime did not attest resolved model";
   for (const [signal, handler] of hostSignalHandlers) process.off(signal, handler);
   clearInterval(heartbeat);
   clearInterval(inputPump);
@@ -499,13 +583,17 @@ export async function runClaudeWorker(spec) {
   }
   const normalized = {
     workerPid: process.pid,
-    claudeSessionId: request.execution.claudeSessionId,
+    claudeSessionId: (request.execution.claudeSessionId ?? request.execution.workerSessionId),
     code: outcome.code,
     signal: outcome.signal,
     error: outcome.error ?? terminationError ?? inputError?.message ?? (treeTerminated ? null : "Claude process tree remained alive after termination"),
     timedOut,
     cancelled,
     treeTerminated,
+    ...(request.schemaVersion === 2 ? {
+      workerSessionId: request.execution.workerSessionId,
+      effective: { model: actualModel, effort: actualEffort, permissionMode: identity.effectivePermissionMode, sandbox: null, approvalPolicy: null }
+    } : {}),
     exitedAt: new Date().toISOString()
   };
   writeJsonAtomic(spec.exitFile, normalized);

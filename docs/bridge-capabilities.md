@@ -7,6 +7,23 @@ This document describes the Codex-Claude Bridge contract shipped in
 dist-tag `latest`. The earlier stable `codex-plugin-cc@1.1.1` package does not contain
 this work.
 
+For unreleased v2, `host` leaves model, effort and permissions to the host
+unless routing or the caller supplies them. Legacy v1 `standard` and review
+command defaults below are separate policies. See [v2 effort validation](bridge-migration.md#the-config-file).
+
+Run `codex-claude bridge-doctor --models --json` to inspect the current
+installation without starting a turn. `codexModels` comes from the signed-in
+app-server. `claudeCapabilities` reports the flags and effort syntax shown by
+Claude Code's help. On supported installations, `claudeModels` lists the
+selectors and effort levels exposed during startup and `claudeApplied` shows
+the worker's default selection. A null field means the CLI did not provide it.
+Neither probe performs inference or guarantees plan access.
+
+The Claude verifier requests [structured output](https://code.claude.com/docs/en/headless)
+and validates the report before accepting a verdict. Repository checks finish
+before the bridge snapshots the verifier's input. Creating a test report during
+those checks no longer counts as a verifier edit.
+
 ## Capability matrix
 
 | Capability | Direct `claude` CLI | Legacy workspace/review lanes | Durable bridge |
@@ -200,3 +217,17 @@ Production callers validate receipts through `validateBridgeReceiptContract` in 
 Cancellation is two-phase in the durable ledger: `cancel_requested` records caller intent and its timestamp; only a later schema-valid `cancelled` lifecycle event confirms that the executor stopped the worker and releases the workspace lease.
 
 Product identity and compatibility policy are frozen separately in [Bridge identity and migration](bridge-migration.md).
+
+## Unreleased: bidirectional schema v2
+
+The v2 work extends delegation from Codex to Claude and from Claude to Codex. The `host` profile leaves permission settings to the worker's host; it is not an independent permission grant. Invalid configuration, extension loading or policy failures must stop job creation; recovery revalidates recorded extension and account choices. A live origin waiter prints the result before acknowledging it; otherwise durable delivery permits later retrieval. Claude origins must not be resumed as Codex threads. Verification uses the opposite family: Codex for a Claude worker and a fresh Claude verifier for a Codex worker, alongside repository checks and extension gates. A failed or unavailable verifier is not a success. These are the unreleased 1.3.0 candidate contracts; validate the final integrated artifacts before publication.
+
+At delegation, v2 records the selected worker account home, including the choice to use the CLI default. Recovery and repair reuse that selection. The broker stores no credentials in this selection. Older jobs without a saved selection retain their original environment inheritance.
+
+Both v2 worker families report net changes in `filesChanged`. The bridge compares the workspace before and after the work using `git ls-files --cached --others --exclude-standard`. Each snapshot covers tracked files and non-ignored untracked files. Include additions, deletions, changes to contents or type, and permission-only changes to regular files. Exclude edits you reverted.
+
+For example, after `chmod +x check.sh`, report `["check.sh"]` if the script is tracked or visible to Git as an untracked file. A tracked file still counts inside an ignored directory. If the only edit makes an untracked, ignored `build/check.sh` executable, report `[]` and describe the change in `summary`. An explicit check can run that script even though the snapshots omit it.
+
+Each verification attempt saves the worker workspace before checks, then saves the check results and the workspace the verifier received. If review is interrupted, recovery compares file contents and regular-file permissions with that second snapshot before resuming. A change such as removing a test script’s execute bit fails verification. Incomplete checkpoints and older v2 review checkpoints without permission evidence produce a failed verdict so the origin can still retrieve the result. Existing v1 jobs retain their content-only comparison.
+
+See [runtime compatibility](bridge-runtime-compatibility.md) for examples and recovery details.

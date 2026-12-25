@@ -745,6 +745,7 @@ async function withAppServer(cwd, fn, options = {}) {
   let client = null;
   try {
     client = await CodexAppServerClient.connect(cwd, {
+      env: options.env,
       disableBroker: options.disableBroker === true
     });
     const result = await withDeadline(fn(client), options.timeoutMs);
@@ -765,7 +766,7 @@ async function withAppServer(cwd, fn, options = {}) {
       throw error;
     }
 
-    const directClient = await CodexAppServerClient.connect(cwd, { disableBroker: true });
+    const directClient = await CodexAppServerClient.connect(cwd, { disableBroker: true, env: options.env });
     try {
       return await withDeadline(fn(directClient), options.timeoutMs);
     } finally {
@@ -928,13 +929,13 @@ async function getCodexAuthStatusFromClient(client, cwd) {
   }
 }
 
-export function getCodexAvailability(cwd) {
-  const versionStatus = binaryAvailable("codex", ["--version"], { cwd });
+export function getCodexAvailability(cwd, env) {
+  const versionStatus = binaryAvailable("codex", ["--version"], { cwd, env });
   if (!versionStatus.available) {
     return versionStatus;
   }
 
-  const appServerStatus = binaryAvailable("codex", ["app-server", "--help"], { cwd });
+  const appServerStatus = binaryAvailable("codex", ["app-server", "--help"], { cwd, env });
   if (!appServerStatus.available) {
     return {
       available: false,
@@ -1105,7 +1106,7 @@ export async function runAppServerReview(cwd, options = {}) {
 
 export async function runAppServerTurn(cwd, options = {}) {
   options.signal?.throwIfAborted();
-  const availability = getCodexAvailability(cwd);
+  const availability = getCodexAvailability(cwd, options.env);
   if (!availability.available) {
     throw new Error("Codex CLI is not installed or is missing required runtime support. Install it with `npm install -g @openai/codex`, then rerun `/codex:setup`.");
   }
@@ -1171,6 +1172,7 @@ export async function runAppServerTurn(cwd, options = {}) {
     };
   }, {
     disableBroker: options.disableBroker,
+    env: options.env,
     timeoutMs: options.timeoutMs
   });
 }

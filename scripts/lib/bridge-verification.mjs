@@ -47,13 +47,14 @@ function snapshotEntries(snapshot, label) {
     }
     entries.set(entry.path, {
       fingerprint: entry.fingerprint ?? null,
+      mode: entry.mode,
       dirty: Boolean(entry.dirty)
     });
   }
   return entries;
 }
 
-export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles = [] }) {
+export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles = [], compareModes = true }) {
   const baseline = snapshotEntries(before, "Before");
   const current = snapshotEntries(after, "After");
   const reported = new Set(reportedFiles);
@@ -61,7 +62,8 @@ export function analyzeBridgeWorkspaceIntegrity({ before, after, reportedFiles =
   const changedPaths = [...allPaths].filter((filePath) => {
     const earlier = baseline.get(filePath);
     const later = current.get(filePath);
-    return !earlier || !later || earlier.fingerprint !== later.fingerprint;
+    return !earlier || !later || earlier.fingerprint !== later.fingerprint ||
+      (compareModes && earlier.mode !== later.mode);
   }).sort();
   const preexistingDirty = [...baseline.entries()]
     .filter(([, entry]) => entry.dirty)
@@ -99,8 +101,9 @@ function assertVerifiableInput(input) {
 function buildEvidence(repository, codex, integrity, attempt) {
   return [
     ...repository.evidence.map((item) => `repository:${item}`),
-    ...codex.evidence.map((item) => `codex:${item}`),
+    ...codex.evidence.map((item) => `${codex.source}:${item}`),
     `workspace:changed=${integrity.changedPaths.length};unexpected=${integrity.unexpectedChanges.length};preexisting-overlap=${integrity.overlapWithPreexistingDirty.length}`,
+    ...(integrity.overwrittenByChecks?.length ? [`workspace:overwritten-by-checks=${integrity.overwrittenByChecks.length}`] : []),
     `repair-attempt:${attempt}`
   ];
 }
@@ -138,10 +141,22 @@ function assertResumeRepair(value, parentJobId) {
  */
 export async function runBridgeVerification(input, dependencies = {}) {
   assertVerifiableInput(input);
+  const v2 = input.request?.schemaVersion === 2;
+  const workerFamily = v2 ? input.request.worker?.family : "claude";
+  const verifierFamily = v2 ? input.request.verification?.family : "codex";
+  if (!(["claude", "codex"].includes(workerFamily) && ["claude", "codex"].includes(verifierFamily)) || workerFamily === verifierFamily) {
+    throw new Error("Bridge verification requires an independent cross-family verifier.");
+  }
   const captureWorkspace = requireFunction(dependencies, "captureWorkspace");
   const runRepositoryChecks = requireFunction(dependencies, "runRepositoryChecks");
-  const runCodexReview = requireFunction(dependencies, "runCodexReview");
+  const runCodexReview = requireFunction(dependencies, verifierFamily === "codex" ? "runCodexReview" : "runClaudeReview");
   const persistVerification = requireFunction(dependencies, "persistVerification");
+  const finalize = (verification, mutation) => v2 ? {
+    ...verification,
+    verifierFamily,
+    effective: { sandbox: null, approvalPolicy: null, permissionMode: null, model: null, effort: null },
+    integrity: mutation == null ? null : { mutated: mutation }
+  } : verification;
   const maxRepairs = input.maxRepairs ?? 0;
   if (!Number.isInteger(maxRepairs) || maxRepairs < 0 || maxRepairs > 1) {
     throw new RangeError("maxRepairs must be 0 or 1 for the bounded bridge verifier.");
@@ -163,14 +178,14 @@ export async function runBridgeVerification(input, dependencies = {}) {
     });
     if (resumed.outcome.status !== "completed") {
       const failed = resumed.failedAttempt;
-      const verification = {
+      const verification = finalize({
         state: "failed",
         verifiedAt: (dependencies.now ?? (() => new Date().toISOString()))(),
         evidence: [
           ...buildEvidence(failed.repository, failed.codex, failed.integrity, 0),
           `repair:${resumed.repair.jobId}:${resumed.outcome.status}`
         ]
-      };
+      }, resumed.failedAttempt.verifierIntegrity ? !resumed.failedAttempt.verifierIntegrity.passed : null);
       await persistVerification({
         jobId: input.request.jobId,
         verification,
@@ -183,34 +198,60 @@ export async function runBridgeVerification(input, dependencies = {}) {
     firstAttempt = 1;
   }
 
+  const capture = () => captureWorkspace(input.request.execution.canonicalWorkspacePath);
+  const checkpoint = v2 && dependencies.checkpointWorkspace
+    ? dependencies.checkpointWorkspace
+    : (_attempt, _phase, take) => take();
   for (let attempt = firstAttempt; attempt <= maxRepairs; attempt += 1) {
     await reportProgress(dependencies, "workspace-snapshot", attempt);
-    const afterWorkspace = await captureWorkspace(input.request.execution.canonicalWorkspacePath);
-    const integrity = analyzeBridgeWorkspaceIntegrity({
+    const { snapshot: afterWorkspace } = await checkpoint(attempt, "worker", async () => ({
+      snapshot: await capture()
+    }));
+    const workerIntegrity = analyzeBridgeWorkspaceIntegrity({
       before: input.beforeWorkspace,
       after: afterWorkspace,
-      reportedFiles: result.filesChanged
+      reportedFiles: result.filesChanged,
+      compareModes: v2
     });
     await reportProgress(dependencies, "repository-checks", attempt);
-    const repository = normalizeEvidence(
-      "repository",
-      await runRepositoryChecks({ request: input.request, result, integrity, attempt })
-    );
+    // Replaying checks after a review started could erase reviewer edits or
+    // misclassify them as generated check output. Save both pieces together.
+    const review = await checkpoint(attempt, "review", async () => ({
+      repository: normalizeEvidence("repository",
+        await runRepositoryChecks({ request: input.request, result, integrity: workerIntegrity, attempt })),
+      snapshot: v2 ? await capture() : null
+    }));
+    const repository = review.recovered ? normalizeEvidence("repository", review.repository) : review.repository;
     await reportProgress(dependencies, "codex-review", attempt);
-    const codex = normalizeEvidence(
-      "codex",
-      await runCodexReview({ request: input.request, result, integrity, repository, attempt })
-    );
-    const passed = repository.passed && codex.passed && integrity.passed;
-    let record = Object.freeze({ attempt, passed, repository, codex, integrity });
+    const beforeReview = review.snapshot;
+    let integrity = workerIntegrity;
+    if (v2) {
+      const edits = new Set(workerIntegrity.changedPaths);
+      const overwrittenByChecks = analyzeBridgeWorkspaceIntegrity({
+        before: afterWorkspace, after: beforeReview
+      }).changedPaths.filter(file => edits.has(file));
+      if (overwrittenByChecks.length) {
+        integrity = Object.freeze({ ...workerIntegrity, overwrittenByChecks, passed: false });
+      }
+    }
+    const interrupted = review.recovered
+      ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: await capture() }) : null;
+    const changedOnRestart = interrupted?.passed === false;
+    const codex = normalizeEvidence(verifierFamily, changedOnRestart
+      ? { passed: false, evidence: ["Workspace changed during interrupted verification."] }
+      : await runCodexReview({ request: input.request, result, integrity, repository, attempt }));
+    const verifierIntegrity = changedOnRestart ? interrupted : v2
+      ? analyzeBridgeWorkspaceIntegrity({ before: beforeReview, after: await capture() }) : null;
+    const passed = repository.passed && codex.passed && integrity.passed && (!verifierIntegrity || verifierIntegrity.passed);
+    let record = Object.freeze({ attempt, passed, repository, codex, integrity, ...(v2 ? { verifierIntegrity } : {}) });
     attempts.push(record);
 
     if (passed || attempt === maxRepairs) {
-      const verification = {
+      const verification = finalize({
         state: passed ? "passed" : "failed",
         verifiedAt: (dependencies.now ?? (() => new Date().toISOString()))(),
-        evidence: buildEvidence(repository, codex, integrity, attempt)
-      };
+        evidence: [...buildEvidence(repository, codex, integrity, attempt), ...(v2 ? [`verifier:${verifierFamily}`, `verifier-workspace:changed=${verifierIntegrity.changedPaths.length}`] : [])]
+      }, verifierIntegrity ? !verifierIntegrity.passed : null);
       await persistVerification({
         jobId: input.request.jobId,
         verification,
@@ -239,14 +280,14 @@ export async function runBridgeVerification(input, dependencies = {}) {
     });
     attempts[attempts.length - 1] = record;
     if (repairOutcome.status !== "completed") {
-      const verification = {
+      const verification = finalize({
         state: "failed",
         verifiedAt: (dependencies.now ?? (() => new Date().toISOString()))(),
         evidence: [
           ...buildEvidence(repository, codex, integrity, attempt),
           `repair:${repair.jobId}:${repairOutcome.status}`
         ]
-      };
+      }, verifierIntegrity ? !verifierIntegrity.passed : null);
       await persistVerification({
         jobId: input.request.jobId,
         verification,

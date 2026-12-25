@@ -133,8 +133,21 @@ function agentSelection(request) {
 }
 
 function buildChildRequest(parent, buildRequest) {
+  const claude = parent.schemaVersion === 2 ? parent.worker.claude : parent.worker;
   return buildRequest({
-    ...agentSelection(parent),
+    ...(claude ? agentSelection({ worker: { ...claude, agent: parent.worker.agent } }) : {}),
+    ...(parent.schemaVersion === 2 ? {
+      schemaVersion: 2,
+      originFamily: parent.origin.family,
+      threadId: parent.origin.threadId,
+      turnId: parent.origin.turnId,
+      accountHome: parent.origin.accountHome,
+      workerFamily: parent.worker.family,
+      verificationProfile: parent.verification.profile,
+      taskFamily: parent.task.family,
+      continuesJobId: parent.jobId,
+      routing: parent.routing
+    } : {}),
     model: parent.worker.model,
     effort: parent.worker.effort,
     profile: parent.execution.profile,
@@ -156,10 +169,12 @@ function buildChildRequest(parent, buildRequest) {
       "Stay inside the parent workspace and authority boundary; do not broaden scope.",
       "Return repository-native command and test evidence for the repair."
     ],
-    pluginDirs: parent.worker.pluginDirs,
-    mcpConfigs: parent.worker.mcpConfigPaths,
-    addDirs: parent.worker.addDirs,
-    settingSources: parent.worker.settingSources
+    ...(claude ? {
+      pluginDirs: claude.pluginDirs,
+      mcpConfigs: claude.mcpConfigPaths,
+      addDirs: claude.addDirs,
+      ...(claude.settingSources == null ? {} : { settingSources: claude.settingSources })
+    } : {})
   });
 }
 
@@ -304,13 +319,18 @@ export function createProductionBridgeRepairLifecycle(options = {}) {
     const capabilityToken = capabilityFor(correlation);
     const childExists = fs.existsSync(childJobDir);
     if (!childExists) {
-      stateApi.createBridgeJob(correlation.childRequest, { ...stateOptions, capabilityToken });
+      stateApi.createBridgeJob(correlation.childRequest, {
+        ...stateOptions, capabilityToken,
+        ...(correlation.childRequest.schemaVersion === 2
+          ? { extensions: parentSpec.extensions.map(({ name, sha256 }) => ({ name, sha256 })) }
+          : {})
+      });
     } else if (JSON.stringify(stateApi.readBridgeRequest(correlation.childJobId, stateOptions)) !== JSON.stringify(correlation.childRequest)) {
       throw new Error("durable repair child request conflicts with parent correlation");
     }
     if (!fs.existsSync(childSpecFile)) {
       persistBrokerSpec(childSpecFile, {
-        schemaVersion: 1,
+        schemaVersion: correlation.childRequest.schemaVersion,
         jobId: correlation.childJobId,
         stateRoot: parentSpec.stateRoot,
         jobDir: childJobDir,
@@ -328,6 +348,11 @@ export function createProductionBridgeRepairLifecycle(options = {}) {
         intervalMs: parentSpec.intervalMs,
         maxRepairs: 0,
         verificationCommands: parentSpec.verificationCommands,
+        ...(correlation.childRequest.schemaVersion === 2 ? {
+          extensions: parentSpec.extensions,
+          workerEnv: parentSpec.workerEnv,
+          liveOrigin: false
+        } : {}),
         securityRequirements: parentSpec.securityRequirements ?? {},
         internalRepair: { parentJobId: parentSpec.jobId, attempt: 1 }
       });

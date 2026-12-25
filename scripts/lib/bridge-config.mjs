@@ -118,7 +118,7 @@ function validateRoutingAnswer(extension, answer) {
 
 // A routed Codex effort the model does not support is dropped, with a warning, when
 // live discovery (model/list) is available. Without discovery the effort is kept.
-function checkCodexEffort(routing, family, available) {
+export function checkCodexEffort(routing, family, available) {
   const models = available?.codex?.models;
   if (family !== "codex" || routing.effort === null || !Array.isArray(models)) return routing;
   const entry = routing.model === null

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 import {
   validateBridgeReceiptContract,
@@ -24,8 +25,9 @@ export function isOriginBusyError(error) {
 }
 
 function assertOrigin(origin) {
-  if (!origin || typeof origin !== "object" || typeof origin.codexThreadId !== "string" ||
-      origin.codexThreadId.length === 0 || !path.isAbsolute(origin.cwd ?? "") ||
+  const thread = origin?.family ? origin.threadId : origin?.codexThreadId;
+  if (!origin || typeof origin !== "object" || (origin.family && !["codex", "claude"].includes(origin.family)) || typeof thread !== "string" ||
+      thread.length === 0 || (origin.family && origin.accountHome !== null && !path.isAbsolute(origin.accountHome ?? "")) || !path.isAbsolute(origin.cwd ?? "") ||
       !path.isAbsolute(origin.repoRoot ?? "")) {
     throw new Error("delivery requires a valid immutable Codex origin");
   }
@@ -37,7 +39,10 @@ function assertTerminal(result, receipt, origin) {
   if (!new Set(["completed", "failed", "cancelled"]).has(result.status) || receipt.workerState !== result.status) {
     throw new Error("delivery accepts only normalized terminal worker results bound to the receipt state");
   }
-  if (receipt.delivery.state !== "pending") throw new Error("delivery requires a pending durable delivery receipt");
+  if (receipt.delivery.state !== "pending" &&
+      !(receipt.schemaVersion === 2 && receipt.delivery.state === "queued")) {
+    throw new Error("delivery requires a pending durable delivery receipt");
+  }
   if (result.jobId !== receipt.jobId) throw new Error("result and receipt job ids do not match");
   assertOrigin(origin);
 }
@@ -71,6 +76,7 @@ function redactText(value) {
 }
 
 function sameOrigin(left, right) {
+  if (left?.family || right?.family) return isDeepStrictEqual(left, right);
   return ["codexThreadId", "codexTurnId", "cwd", "repoRoot", "branch", "head"]
     .every((key) => left?.[key] === right?.[key]);
 }
@@ -109,11 +115,20 @@ export function describeBridgeResult({ result, receipt, origin }) {
 }
 
 export function createCodexOriginAdapter(options = {}) {
-  return async ({ cwd, resumeThreadId, prompt }) => {
+  return async ({ cwd, resumeThreadId, prompt, accountHome }) => {
     const runTurn = options.runTurn ?? (await import("../../plugins/codex/scripts/lib/codex.mjs")).runAppServerTurn;
+    // A v1 origin has no account record. In v2, null explicitly means the
+    // default home, even when recovery runs with another CODEX_HOME.
+    let env;
+    if (accountHome !== undefined) {
+      env = { ...process.env };
+      if (accountHome === null) delete env.CODEX_HOME;
+      else env.CODEX_HOME = accountHome;
+    }
     const response = await runTurn(cwd, {
       resumeThreadId,
       prompt,
+      ...(env ? { env } : {}),
       disableBroker: true,
       timeoutMs: options.timeoutMs ?? 15_000
     });
@@ -134,8 +149,15 @@ function assertStateOperations(stateOperations) {
 export async function deliverBridgeResult(options) {
   const { result, receipt, origin, stateOperations } = options;
   assertTerminal(result, receipt, origin);
+  // The inbox owns an already queued result. Only its drain can acknowledge it.
+  if (receipt.delivery.state === "queued") {
+    return {
+      state: "queued", route: "inbox", jobId: result.jobId,
+      ...(origin.family === "claude" || options.liveOrigin === true ? { reason: ORIGIN_BUSY } : {})
+    };
+  }
   assertStateOperations(stateOperations);
-  const route = typeof options.waiter === "function" ? "waiter" : "origin";
+  const route = typeof options.waiter === "function" && (!origin.family || options.liveOrigin === true) ? "waiter" : "origin";
   const claim = await stateOperations.claimDelivery(result.jobId, { route, origin: structuredClone(origin) });
   if (!claim?.accepted) {
     if (["inbox", "inbox_claimed"].includes(claim?.state)) {
@@ -165,16 +187,20 @@ export async function deliverBridgeResult(options) {
   }
   const envelope = buildEnvelope(result, receipt, origin);
   try {
+    if (route === "origin" && (origin.family === "claude" || (origin.family && options.liveOrigin === true))) {
+      throw Object.assign(new Error("origin already has an active writer"), { rpcCode: INVALID_REQUEST_RPC_CODE });
+    }
     const acknowledgement = route === "waiter"
       ? await options.waiter(envelope)
       : await (options.originAdapter ?? createCodexOriginAdapter())({
         cwd: origin.cwd,
-        resumeThreadId: origin.codexThreadId,
+        resumeThreadId: origin.threadId ?? origin.codexThreadId,
+        ...(origin.family === "codex" ? { accountHome: origin.accountHome } : {}),
         prompt: conciseOriginPrompt(envelope),
         jobId: result.jobId
       });
     if (acknowledgement?.acknowledged !== true) throw new Error(`${route} did not acknowledge delivery`);
-    if (route === "origin" && acknowledgement.threadId !== origin.codexThreadId) {
+    if (route === "origin" && acknowledgement.threadId !== (origin.threadId ?? origin.codexThreadId)) {
       throw new Error("Codex origin adapter acknowledged the wrong thread");
     }
   } catch (error) {
@@ -278,18 +304,23 @@ export async function drainBridgeInbox(options) {
   const claimed = await claimQueuedItem(origin, stateOperations);
   if (claimed === null) return { state: "empty" };
   const { inboxClaimId, deliveryClaimId, item } = claimed;
-  const route = typeof options.waiter === "function" ? "waiter" : "origin";
+  const route = typeof options.waiter === "function" && (!origin.family || options.liveOrigin === true) ? "waiter" : "origin";
   try {
+    if (route === "origin" && (origin.family === "claude" || (origin.family && options.liveOrigin === true))) {
+      await stateOperations.requeueInboxDelivery(structuredClone(origin), inboxClaimId, deliveryClaimId, { jobId: item.jobId, reason: ORIGIN_BUSY });
+      return { state: "queued", route: "inbox", reason: ORIGIN_BUSY, jobId: item.jobId };
+    }
     const acknowledgement = route === "waiter"
       ? await options.waiter(describeQueuedItem(item))
       : await (options.originAdapter ?? createCodexOriginAdapter())({
         cwd: origin.cwd,
-        resumeThreadId: origin.codexThreadId,
+        resumeThreadId: origin.threadId ?? origin.codexThreadId,
+        ...(origin.family === "codex" ? { accountHome: origin.accountHome } : {}),
         prompt: redactText(item.prompt).slice(0, 1_200),
         jobId: item.jobId
       });
     if (acknowledgement?.acknowledged !== true) throw new Error(`${route} did not acknowledge inbox delivery`);
-    if (route === "origin" && acknowledgement.threadId !== origin.codexThreadId) {
+    if (route === "origin" && acknowledgement.threadId !== (origin.threadId ?? origin.codexThreadId)) {
       throw new Error("Codex origin adapter acknowledged the wrong thread");
     }
     const acknowledgedAt = (options.now ?? (() => new Date()))().toISOString();

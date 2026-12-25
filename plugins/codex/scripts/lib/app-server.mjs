@@ -1,4 +1,5 @@
 // Modified by Kennedy Umege for Codex-Claude Bridge, 2026.
+// Bridge workers may select the executable for a direct app-server session.
 /**
  * @typedef {Error & { data?: unknown, rpcCode?: number }} ProtocolError
  * @typedef {import("./app-server-protocol").AppServerMethod} AppServerMethod
@@ -187,14 +188,18 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
   }
 
   async initialize() {
-    this.proc = spawn("codex", ["app-server"], {
+    const ownGroup = process.platform !== "win32" && typeof this.options.onOwnedProcessGroup === "function";
+    this.proc = spawn(this.options.codexBinary ?? "codex", ["app-server"], {
       cwd: this.cwd,
+      detached: ownGroup,
       env: this.options.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
       shell: process.platform === "win32" ? (process.env.SHELL || true) : false,
       windowsHide: true
     });
 
+    // Report ownership before initialize can hang, fail, or be cancelled.
+    if (ownGroup && this.proc.pid) this.options.onOwnedProcessGroup(this.proc.pid);
     this.proc.stdout.setEncoding("utf8");
     this.proc.stderr.setEncoding("utf8");
 
@@ -254,6 +259,10 @@ class SpawnedCodexAppServerClient extends AppServerClientBase {
             }
           } else {
             this.proc.kill("SIGTERM");
+            const killTimer = setTimeout(() => {
+              if (this.proc.exitCode === null && this.proc.signalCode === null) this.proc.kill("SIGKILL");
+            }, 500);
+            killTimer.unref();
           }
         }
       }, 50);
@@ -345,7 +354,21 @@ export class CodexAppServerClient {
     const client = brokerEndpoint
       ? new BrokerCodexAppServerClient(cwd, { ...options, brokerEndpoint })
       : new SpawnedCodexAppServerClient(cwd, options);
-    await client.initialize();
-    return client;
+    const signal = options.signal;
+    const abort = () => {
+      void client.close().catch(() => {});
+    };
+    if (signal?.aborted) throw new Error("codex app-server initialization aborted");
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      await client.initialize();
+      if (signal?.aborted) throw new Error("codex app-server initialization aborted");
+      return client;
+    } catch (error) {
+      await client.close().catch(() => {});
+      throw error;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   }
 }

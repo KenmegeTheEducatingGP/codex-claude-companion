@@ -48,8 +48,16 @@ export function buildBridgeWorkerPrompt({ request, userPrompt }) {
     `End with ${BRIDGE_RESULT_MARKER} on its own line followed by exactly one JSON object with:`,
     "summary (string), filesChanged (string[]), commandsRun ({command,status,exitCode}[]),",
     "testsRun ({command,status,summary}[]), findings ({title,detail}[]), and blockers ({title,detail}[]).",
-    "filesChanged must contain only workspace-relative paths whose contents, type, or existence this worker actually changed during this job.",
-    "Do not list files merely reviewed, inspected, or already dirty before the job; use [] when this worker made no file changes.",
+    ...(request.schemaVersion === 2 ? [
+      "filesChanged must include exactly the workspace-relative paths with net changes you made to contents, type, existence, or regular-file permissions in the Git workspace snapshots.",
+      "Each snapshot covers tracked files and non-ignored untracked files. Compare the start and end of your work, including additions and deletions.",
+      "Include permission-only changes such as chmod +x for those paths, even if a tracked file matches an ignore rule.",
+      "For untracked files that Git ignores in both snapshots, describe relevant work in summary instead of filesChanged.",
+      "Exclude files you only inspected, edits you reverted, and pre-existing changes you did not modify. Use [] if no visible changes remain."
+    ] : [
+      "filesChanged must contain only workspace-relative paths whose contents, type, or existence this worker actually changed during this job.",
+      "Do not list files merely reviewed, inspected, or already dirty before the job; use [] when this worker made no file changes."
+    ]),
     "Allowed command statuses: passed, failed, interrupted, unknown. Allowed test statuses: passed, failed, not-run.",
     "The bridge owns job identity, session identity, exit status, artifact paths, and the final completed/failed/cancelled state."
   ].join("\n");
@@ -116,10 +124,10 @@ function normalizeArtifactPaths(values) {
   }))];
 }
 
-function failureReport(error) {
+function failureReport(error, family) {
   const detail = redactText(error?.message ?? error).slice(0, 2_000);
   return {
-    summary: "Claude worker returned an invalid structured result.",
+    summary: `${family} worker returned an invalid structured result.`,
     filesChanged: [], commandsRun: [], testsRun: [], findings: [],
     blockers: [{ title: "Invalid worker result", detail }]
   };
@@ -127,37 +135,45 @@ function failureReport(error) {
 
 export function normalizeClaudeWorkerResult({ request, stdout, exit, artifactPaths }) {
   validateBridgeRequestContract(request);
+  const family = request.worker.family === "codex" ? "Codex" : "Claude";
+  let structurallyFailed = false;
   let terminal;
   let report;
   try {
-    terminal = parseStream(stdout, request.execution.claudeSessionId);
+    terminal = parseStream(stdout, request.schemaVersion === 2 ? (request.worker.family === "claude" ? request.execution.workerSessionId : exit?.workerSessionId) : request.execution.claudeSessionId);
+    if (request.schemaVersion === 2 && terminal.is_error !== false) throw new Error("worker terminal result does not attest success");
     report = parseReport(terminal.result);
   } catch (error) {
     if (/session identity mismatch/i.test(error.message) || /quota/i.test(error.message)) throw error;
-    report = failureReport(error);
+    structurallyFailed = true;
+    report = failureReport(error, family);
   }
   const cancelled = exit?.cancelled === true;
   const failedExit = exit?.code !== 0 || exit?.error || terminal?.is_error === true || terminal?.subtype === "error";
-  const structurallyFailed = report.summary === "Claude worker returned an invalid structured result.";
   const status = cancelled ? "cancelled" : (failedExit || structurallyFailed ? "failed" : "completed");
   if (failedExit && !cancelled) {
     report.blockers.push({
-      title: "Claude worker exit failure",
-      detail: redactText(exit?.error || `Claude exited with code ${String(exit?.code)} and signal ${String(exit?.signal)}`).slice(0, 2_000)
+      title: `${family} worker exit failure`,
+      detail: redactText(exit?.error || `${family} exited with code ${String(exit?.code)} and signal ${String(exit?.signal)}`).slice(0, 2_000)
     });
   }
   const result = {
-    schemaVersion: 1,
+    schemaVersion: request.schemaVersion,
     jobId: request.jobId,
     status,
     ...report,
-    claudeSessionId: request.execution.claudeSessionId,
+    ...(request.schemaVersion === 2 ? { workerFamily: request.worker.family, workerSessionId: request.worker.family === "claude" ? request.execution.workerSessionId : (exit?.workerSessionId ?? null), plan: null } : { claudeSessionId: request.execution.claudeSessionId }),
     exitStatus: {
       code: Number.isInteger(exit?.code) ? exit.code : null,
       signal: typeof exit?.signal === "string" ? exit.signal : null
     },
     artifactPaths: normalizeArtifactPaths(artifactPaths)
   };
-  validateBridgeResultContract(result);
+  try {
+    validateBridgeResultContract(result);
+  } catch (error) {
+    Object.assign(result, failureReport(error, family), { status: cancelled ? "cancelled" : "failed" });
+    validateBridgeResultContract(result);
+  }
   return Object.freeze(result);
 }

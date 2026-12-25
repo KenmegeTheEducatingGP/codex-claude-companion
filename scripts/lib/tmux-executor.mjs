@@ -17,6 +17,32 @@ const ENV_ALLOWLIST = new Set([
   "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"
 ]);
 const RUNNER_PATH = fileURLToPath(new URL("./claude-runner.mjs", import.meta.url));
+const CODEX_RUNNER_PATH = fileURLToPath(new URL("./codex-runner.mjs", import.meta.url));
+
+function dispatchSessionId(request) {
+  return request.execution.claudeSessionId ?? request.execution.workerSessionId ?? request.jobId;
+}
+
+export function workerEnvironment(options, family) {
+  const extra = options.workerEnv ?? {};
+  const allowed = family === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR";
+  if (!extra || typeof extra !== "object" || Array.isArray(extra) ||
+      Object.entries(extra).some(([key, value]) => key !== allowed || (value !== null &&
+        (typeof value !== "string" || value.length > 4096 || !path.isAbsolute(value))))) {
+    throw new Error("workerEnv must contain only the worker family's absolute account home path or null");
+  }
+  const env = buildMinimalWorkerEnv(options.environment ?? process.env);
+  if (family === "codex") {
+    delete env.CLAUDE_CONFIG_DIR;
+  }
+  if (family === "codex" || (Object.hasOwn(extra, allowed) && extra[allowed] !== (env[allowed] || null))) {
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete env.ANTHROPIC_API_KEY;
+  }
+  if (extra[allowed] === null) delete env[allowed];
+  else if (Object.hasOwn(extra, allowed)) env[allowed] = extra[allowed];
+  return env;
+}
 
 export function deriveTmuxSessionName(jobId) {
   if (!JOB_ID_PATTERN.test(jobId ?? "")) throw new Error("Invalid bridge job id for tmux session identity");
@@ -86,10 +112,29 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-function processTreeAlive(pid) {
+// kill(-pgid, 0) also sees exited children waiting for PID 1 to reap them.
+// Missing, malformed or mixed evidence cannot attest a stopped group.
+export function isZombieOnlyGroup(pid, table) {
+  let found = false;
+  for (const row of table.trim().split("\n")) {
+    const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(row);
+    if (!match) return false;
+    if (Number(match[1]) !== pid) continue;
+    // A multithreaded leader (l) can be a zombie while a sibling still runs.
+    if (!match[2].startsWith("Z") || match[2].includes("l")) return false;
+    found = true;
+  }
+  return found;
+}
+
+function processTreeAlive(pid, checkZombies = false) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(process.platform === "win32" ? pid : -pid, 0);
+    if (checkZombies && process.platform === "linux") {
+      const table = spawnSync("/bin/ps", ["-eL", "-o", "pgid=,stat="], { encoding: "utf8", timeout: 500 });
+      if (!table.error && table.status === 0 && isZombieOnlyGroup(pid, table.stdout)) return false;
+    }
     return true;
   } catch (error) {
     if (error?.code === "ESRCH") return false;
@@ -105,7 +150,9 @@ async function forceTerminateRecordedTree(identityFile, graceMilliseconds) {
   return forceTerminateProcessTree(pid, graceMilliseconds);
 }
 
-async function forceTerminateProcessTree(pid, graceMilliseconds) {
+export async function forceTerminateProcessTree(pid, graceMilliseconds) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  if (!processTreeAlive(pid)) return true;
   if (process.platform === "win32") {
     spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
   } else {
@@ -117,10 +164,18 @@ async function forceTerminateProcessTree(pid, graceMilliseconds) {
       }
       const deadline = Date.now() + graceMilliseconds;
       while (processTreeAlive(pid) && Date.now() < deadline) await delay(20);
-      if (!processTreeAlive(pid)) return true;
+      if (!processTreeAlive(pid, true)) return true;
     }
   }
-  return !processTreeAlive(pid);
+  return !processTreeAlive(pid, true);
+}
+
+const DEFAULT_TIMEOUT_GRACE_MS = 2_000;
+
+function codexCleanupBudget(graceMs = DEFAULT_TIMEOUT_GRACE_MS) {
+  // Interrupt, TERM and KILL each have a grace period. Also allow for
+  // closing the protocol, checking the group and writing the exit receipt.
+  return 3 * graceMs + 3_000;
 }
 
 function defaultProcessCommand(pid) {
@@ -130,6 +185,11 @@ function defaultProcessCommand(pid) {
   });
   if (result.status !== 0) return null;
   return String(result.stdout ?? "").trim() || null;
+}
+
+function defaultParentPid(pid) {
+  const result = spawnSync("/bin/ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" });
+  return result.status === 0 ? Number(result.stdout.trim()) : null;
 }
 
 function commandOwnsClaudeSession(command, claudeBinary, claudeSessionId) {
@@ -175,10 +235,27 @@ function runtimeArtifacts(jobDir) {
   const runtimeDir = path.join(assertPrivateDirectory(jobDir), "runtime");
   return {
     identityFile: path.join(runtimeDir, "identity.json"),
+    creationFile: path.join(runtimeDir, "created-pane.json"),
     launchIdentityFile: path.join(runtimeDir, "launch-identity.json"),
     heartbeatFile: path.join(runtimeDir, "heartbeat.json"),
     exitFile: path.join(runtimeDir, "exit.json")
   };
+}
+
+// A pre-dispatch failure may be recovered only from the pane returned by
+// tmux at creation, its exact runner, and a matching terminal exit.
+export function readFailedLaunch(request, jobDir) {
+  if (request.schemaVersion !== 2 || !jobDir) return null;
+  const files = runtimeArtifacts(jobDir);
+  const created = readJsonIfPresent(files.creationFile);
+  const runner = readJsonIfPresent(files.identityFile);
+  if (!created || !runner || created.session !== deriveTmuxSessionName(request.jobId) ||
+      !/^%[0-9]+$/.test(created.paneId) || !Number.isInteger(created.panePid) || created.panePid <= 0 ||
+      created.panePid !== runner.workerPid || runner.claudeSessionId !== dispatchSessionId(request) ||
+      runner.permissionVerification === "verified") return null;
+  const exit = attributedExit(readJsonIfPresent(files.exitFile), runner);
+  if (!exit || !exit.treeTerminated || exit.cancelled || !exit.error) return null;
+  return exit;
 }
 
 function queryExactPane(tmuxBinary, socketName, session, runCommand) {
@@ -194,10 +271,13 @@ function queryExactPane(tmuxBinary, socketName, session, runCommand) {
   // disappeared between lookup and formatting. A real pane always supplies
   // all three requested values, so the empty response is an attributable
   // missing-session observation rather than an identity mismatch.
-  if (result.stdout.trim() === "" && result.stderr.trim() === "") {
+  if (["", "__"].includes(result.stdout.trim()) && result.stderr.trim() === "") {
     return { classification: "missing" };
   }
-  const [actualSession, paneId, panePidText, ...extra] = result.stdout.trim().split("\t");
+  // Some tmux builds escape tabs as underscores. Derived session names
+  // cannot contain underscores, and the pane ID and PID are numeric.
+  const line = result.stdout.trim();
+  const [actualSession, paneId, panePidText, ...extra] = line.split(line.includes("\t") ? "\t" : "_");
   const panePid = Number(panePidText);
   if (extra.length > 0 || actualSession !== session || !/^%[0-9]+$/.test(paneId ?? "") ||
       !Number.isInteger(panePid) || panePid <= 0) {
@@ -245,10 +325,11 @@ export async function discover(jobId, currentSnapshot, options = {}) {
 
   const runner = readJsonIfPresent(artifacts.identityFile);
   if (!runner) return [];
+  if (request.schemaVersion === 2 && runner.permissionVerification !== "verified") return [];
   const pane = queryExactPane(tmuxBinary, options.tmuxSocketName, session, runCommand);
   if (pane.classification === "missing") return [];
   if (pane.classification !== "live" || pane.panePid !== runner.workerPid ||
-      runner.claudeSessionId !== request.execution.claudeSessionId) {
+      runner.claudeSessionId !== dispatchSessionId(request)) {
     return [];
   }
   const identity = {
@@ -263,6 +344,12 @@ export async function discover(jobId, currentSnapshot, options = {}) {
   };
   persistRecoveredIdentity(artifacts.launchIdentityFile, identity);
   return [structuredClone(identity)];
+}
+
+function inspectExit(exit) {
+  return exit.treeTerminated === false
+    ? { classification: "stale", reason: "worker process tree cleanup unconfirmed" }
+    : { classification: "dead", exit };
 }
 
 export async function inspectProcess(identity, options = {}) {
@@ -284,7 +371,7 @@ export async function inspectProcess(identity, options = {}) {
     identity.tmuxSession, runCommand);
   if (pane.classification === "missing") {
     exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
-    if (exit) return { classification: "dead", exit };
+    if (exit) return inspectExit(exit);
     if (runner && runner.workerPid === identity.workerPid &&
         runner.claudeSessionId === identity.claudeSessionId &&
         Number.isInteger(runner.claudePid) && runner.claudePid > 0) {
@@ -337,6 +424,19 @@ export async function inspectProcess(identity, options = {}) {
       pane.panePid !== identity.panePid) {
     return { classification: "stale", reason: "tmux pane identity mismatch" };
   }
+  if (runner?.workerPid === identity.workerPid && runner.claudeSessionId === identity.claudeSessionId &&
+      Number.isInteger(runner.codexPid) && runner.codexPid > 0) {
+    const parentPid = (options.parentPid ?? defaultParentPid)(runner.codexPid);
+    if (parentPid === identity.workerPid) {
+      return { classification: "live", paneId: pane.paneId, panePid: pane.panePid,
+        workerPid: runner.workerPid, codexPid: runner.codexPid };
+    }
+    // The direct server can exit before its remaining commands.
+    exit ??= await awaitAttributedExit(artifacts.exitFile, identity,
+      options.exitArtifactGraceMs ?? codexCleanupBudget(options.timeoutGraceMs));
+    if (exit) return inspectExit(exit);
+    return { classification: "stale", reason: "recorded Codex app-server is not a direct runner child" };
+  }
   if (!runner || runner.workerPid !== identity.workerPid ||
       runner.claudeSessionId !== identity.claudeSessionId ||
       !Number.isInteger(runner.claudePid) || runner.claudePid <= 0) {
@@ -348,7 +448,7 @@ export async function inspectProcess(identity, options = {}) {
     // fsynced its authoritative exit receipt. Treat that handoff as a bounded
     // completion race, not as stale ownership that strands recovery.
     exit ??= await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
-    if (exit) return { classification: "dead", exit };
+    if (exit) return inspectExit(exit);
     return { classification: "stale", reason: "recorded Claude process tree is not attributable" };
   }
   return {
@@ -376,10 +476,12 @@ export async function launchTmuxClaudeWorker(options) {
     throw new Error(`request tmux session must equal derived session ${session}`);
   }
   const tmuxBinary = verifiedBinary(options.tmuxBinary, "tmux");
-  const claudeBinary = verifiedBinary(options.claudeBinary, "claude");
+  const family = request.worker?.family === "codex" ? "codex" : "claude";
+  const workerBinary = verifiedBinary(family === "codex" ? options.codexBinary : options.claudeBinary, family);
   const nodeBinary = verifiedBinary(options.nodeBinary ?? process.execPath, "node");
   const envBinary = verifiedBinary(options.envBinary ?? "/usr/bin/env", "env");
-  const runnerPath = fs.realpathSync(options.runnerPath ?? RUNNER_PATH);
+  const runnerPath = fs.realpathSync(options.runnerPath ?? (family === "codex" ? CODEX_RUNNER_PATH : RUNNER_PATH));
+  const environment = workerEnvironment(options, family);
   const jobDir = assertPrivateDirectory(options.jobDir);
   const runtimeDir = path.join(jobDir, "runtime");
   const runCommand = options.runCommand ?? defaultRunCommand;
@@ -413,14 +515,15 @@ export async function launchTmuxClaudeWorker(options) {
   };
   writePrivateFile(artifacts.requestFile, `${JSON.stringify(request, null, 2)}\n`);
   writePrivateFile(artifacts.promptFile, prompt);
-  writePrivateFile(artifacts.environmentFile, `${JSON.stringify(buildMinimalWorkerEnv(options.environment ?? process.env))}\n`);
+  writePrivateFile(artifacts.environmentFile, `${JSON.stringify(environment)}\n`);
   for (const file of [artifacts.stdoutFile, artifacts.stderrFile]) writePrivateFile(file, "");
   const spec = {
     ...artifacts,
-    claudeBinary,
+    ...(family === "codex" ? { codexBinary: workerBinary } : { claudeBinary: workerBinary }),
+    ...(options.extensions !== undefined ? { extensions: options.extensions } : {}),
     workerCapabilityToken: options.workerCapabilityToken,
     heartbeatIntervalMs: options.heartbeatIntervalMs ?? 1_000,
-    timeoutGraceMs: options.timeoutGraceMs ?? 2_000,
+    timeoutGraceMs: options.timeoutGraceMs ?? DEFAULT_TIMEOUT_GRACE_MS,
     requirePermissionAttestation: true,
   };
   writePrivateFile(artifacts.specFile, `${JSON.stringify(spec, null, 2)}\n`);
@@ -432,7 +535,7 @@ export async function launchTmuxClaudeWorker(options) {
   let created;
   try {
     created = runCommand(tmuxBinary, tmuxArgs(socketName, [
-      "new-session", "-d", "-s", session, "-c", request.execution.canonicalWorkspacePath, command
+      "new-session", "-d", "-P", "-F", "#{session_name}_#{pane_id}_#{pane_pid}", "-s", session, "-c", request.execution.canonicalWorkspacePath, command
     ]));
   } catch (error) {
     unlinkIfPresent(artifacts.environmentFile);
@@ -443,17 +546,38 @@ export async function launchTmuxClaudeWorker(options) {
     throw new Error(`failed to create tmux worker session: ${created.stderr || created.stdout}`);
   }
 
-  const launchDeadline = Date.now() + (options.launchTimeoutMs ?? 5_000);
+  const [createdSession, createdPane, createdPid, ...extraFields] = String(created.stdout ?? "").trim().split("_");
+  if (request.schemaVersion === 2 && !extraFields.length && createdSession === session &&
+      /^%[0-9]+$/.test(createdPane) && /^[1-9][0-9]*$/.test(createdPid)) {
+    writePrivateFile(runtimeArtifacts(jobDir).creationFile, JSON.stringify({
+      session, paneId: createdPane, panePid: Number(createdPid)
+    }));
+  }
+  const launchDeadline = Date.now() + (options.launchTimeoutMs ?? (request.schemaVersion === 2 ? 15_000 : 5_000));
   let identity;
   while (Date.now() < launchDeadline) {
     identity = readJsonIfPresent(artifacts.identityFile);
     if (identity?.permissionVerification === "verified" || identity?.permissionVerification === "mismatch") break;
     const alive = runCommand(tmuxBinary, tmuxArgs(socketName, ["has-session", "-t", target]));
-    if (alive.status !== 0) break;
+    if (alive.status !== 0) {
+      // The runner can attest and exit while the session query is in flight.
+      identity = readJsonIfPresent(artifacts.identityFile);
+      break;
+    }
     await delay(25);
   }
   if (!identity || !Number.isInteger(identity.workerPid) || identity.workerPid <= 0 ||
       identity.permissionVerification !== "verified") {
+    if (identity && request.schemaVersion === 2) {
+      await awaitAttributedExit(artifacts.exitFile, identity, options.exitArtifactGraceMs ?? 500);
+    }
+    const exit = readFailedLaunch(request, jobDir);
+    if (exit) {
+      unlinkIfPresent(artifacts.environmentFile);
+      const failure = new Error(exit.error);
+      failure.attributedLaunchExit = exit;
+      throw failure;
+    }
     runCommand(tmuxBinary, tmuxArgs(socketName, ["kill-session", "-t", target]));
     unlinkIfPresent(artifacts.environmentFile);
     const detail = identity?.permissionVerification === "mismatch"
@@ -461,12 +585,23 @@ export async function launchTmuxClaudeWorker(options) {
       : "runtime permission attestation was not verified";
     throw new Error(`tmux worker did not publish a verified identity before dispatch: ${session} (${detail})`);
   }
-  const pane = queryExactPane(tmuxBinary, socketName, session, runCommand);
+  let pane = queryExactPane(tmuxBinary, socketName, session, runCommand);
+  // A fast worker can finish before the first pane query. Bind its durable
+  // exit to the pane identity printed by tmux at creation, never infer a PID.
+  if (pane.classification === "missing") {
+    const [createdSession, paneId, panePidText, ...extra] = String(created.stdout ?? "").trim().split("_");
+    const panePid = Number(panePidText);
+    const exit = attributedExit(readJsonIfPresent(artifacts.exitFile), identity);
+    if (!extra.length && createdSession === session && /^%[0-9]+$/.test(paneId ?? "") &&
+        Number.isInteger(panePid) && panePid > 0 && panePid === identity.workerPid && exit) {
+      pane = { classification: "live", paneId, panePid };
+    }
+  }
   if (pane.classification !== "live" || pane.panePid !== identity.workerPid ||
-      identity.claudeSessionId !== request.execution.claudeSessionId) {
+      identity.claudeSessionId !== dispatchSessionId(request)) {
     runCommand(tmuxBinary, tmuxArgs(socketName, ["kill-session", "-t", target]));
     unlinkIfPresent(artifacts.environmentFile);
-    throw new Error(`tmux worker identity mismatch before dispatch: ${session}`);
+    throw new Error(`tmux worker identity mismatch before dispatch: ${session} (pane=${pane.classification}, panePid=${pane.panePid}, runnerPid=${identity.workerPid}, launch=${JSON.stringify(created.stdout?.trim())})`);
   }
 
   const dispatchIdentity = {
@@ -519,11 +654,16 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
   const session = deriveTmuxSessionName(launch.jobId);
   if (launch.tmuxSession !== session) throw new Error("launch tmux identity does not match its job id");
   const target = `=${session}`;
+  const codexWorker = launch.claudeSessionId === launch.jobId;
   const present = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["has-session", "-t", target]));
   if (present.status === 1) {
     const exit = typeof launch.artifacts?.exitFile === "string"
       ? readJsonIfPresent(launch.artifacts.exitFile)
       : null;
+    if (exit?.treeTerminated === false ||
+        (codexWorker && exit && (!attributedExit(exit, launch) || exit.treeTerminated !== true))) {
+      throw new Error(`Worker process tree cleanup unconfirmed: ${session}`);
+    }
     if (exit) return { cancelled: false, alreadyExited: true, tmuxSession: session, reason, exit };
     throw new Error(`tmux worker session is missing without a durable exit record: ${session}`);
   }
@@ -540,7 +680,8 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     throw new Error("cancellation requires absolute cancelFile and exitFile runtime artifacts");
   }
   writePrivateFile(launch.artifacts.cancelFile, `${JSON.stringify({ reason, requestedAt: new Date().toISOString() })}\n`);
-  const deadline = Date.now() + (options.cancellationTimeoutMs ?? 5_000);
+  const deadline = Date.now() + (options.cancellationTimeoutMs ??
+    (codexWorker ? codexCleanupBudget(options.timeoutGraceMs) : 5_000));
   let receipt;
   let remaining;
   while (Date.now() < deadline) {
@@ -548,6 +689,9 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     remaining = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["has-session", "-t", target]));
     if (receipt) break;
     if (remaining.status === 1) {
+      // The runner may have finished while tmux was checking the session.
+      receipt = readJsonIfPresent(launch.artifacts.exitFile);
+      if (receipt) break;
       throw new Error(`tmux disappeared without a verified runner tree-cleanup receipt: ${session}`);
     }
     if (remaining.status !== 0) {
@@ -560,8 +704,11 @@ export async function cancelTmuxClaudeWorker(launch, reason, options) {
     runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["kill-session", "-t", target]));
     throw new Error(`cancellation timed out without a verified runner tree-cleanup receipt: ${session}`);
   }
-  if (receipt.cancelled !== true || receipt.treeTerminated !== true || receipt.error !== null) {
-    throw new Error(`runner did not verify complete Claude tree cleanup: ${session}`);
+  const cleanExit = codexWorker
+    ? attributedExit(receipt, launch) && receipt.error === "cancelled"
+    : receipt.error === null;
+  if (receipt.cancelled !== true || receipt.treeTerminated !== true || !cleanExit) {
+    throw new Error(`runner did not verify complete ${codexWorker ? "Codex" : "Claude"} tree cleanup: ${session}`);
   }
   if (remaining.status === 0) {
     const killed = runCommand(tmuxBinary, tmuxArgs(launch.tmuxSocketName, ["kill-session", "-t", target]));

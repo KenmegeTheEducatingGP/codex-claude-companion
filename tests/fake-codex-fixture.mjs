@@ -284,6 +284,8 @@ if (args[0] !== "app-server") {
 }
 const bootState = loadState();
 bootState.appServerStarts = (bootState.appServerStarts || 0) + 1;
+bootState.appServerPid = process.pid;
+bootState.appServerParent = process.ppid;
 saveState(bootState);
 
 const rl = readline.createInterface({ input: process.stdin });
@@ -362,6 +364,9 @@ rl.on("line", (line) => {
       }
 
       case "thread/resume": {
+        if (BEHAVIOR === "record-resume-home") {
+          state.resumeHomes = [...(state.resumeHomes ?? []), process.env.CODEX_HOME ?? null];
+        }
         if (requiresExperimental("persistExtendedHistory", message, state) || requiresExperimental("persistFullHistory", message, state)) {
           throw new Error("thread/resume.persistFullHistory requires experimentalApi capability");
         }
