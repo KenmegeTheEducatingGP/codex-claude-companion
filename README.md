@@ -1,80 +1,48 @@
-# Codex-Claude Bridge
+# codex-claude-companion
+
+Hand a coding job from Claude Code to Codex, or from Codex to Claude Code. Your
+own tests run on the result, and the model that didn't do the work judges the
+evidence before the job comes back to you.
+
+![Terminal recording on a toy project. Two tests fail, Claude Code hands the fix to Codex, the answer says "Independently verified: yes." and both tests pass. Then the same from Codex to Claude Code.](https://raw.githubusercontent.com/KenmegeTheEducatingGP/codex-claude-companion/main/docs/assets/demo-v1.3.0.gif)
+
+```bash
+npm install -g codex-claude-companion
+codex-claude doctor
+```
+
+**From Claude Code to Codex.** Ask Claude Code to run this in your project, with
+your own test command and task:
+
+```bash
+codex-claude delegate --wait --origin-family claude \
+  --verify-command '["npm","test"]' "Fix the failing test"
+```
+
+**From Codex to Claude Code.** Ask Codex to run the same command with
+`--origin-family codex`. Claude Code asks before it changes a file, and nobody
+can answer in a background job. So allow edits in this project first, in
+`.claude/settings.json`:
+
+```json
+{ "permissions": { "defaultMode": "acceptEdits" } }
+```
+
+**What "verified" means.** The bridge ran your test command itself after the
+worker had finished, and it passed. A fresh session of the other model then
+looked at the test results and the list of changed files and said yes. It does
+not review the code. That stays with you.
+
+You need macOS or Linux, Node.js 18.18 or newer, Git, tmux, and both Claude Code
+and Codex, signed in. This is an independent community project by Kennedy Umege,
+released under Apache-2.0. It is not affiliated with or endorsed by OpenAI or
+Anthropic.
 
 [![CI](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml)
 [![CodeQL](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15660/badge)](https://www.bestpractices.dev/projects/15660)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen.svg)](#requirements)
-
-## Delegate in either direction with 1.3.0
-
-Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
-the Codex and Claude model choices, and the effort levels each CLI advertises.
-Add `--json` for scripts. The command reads the Codex model catalog and Claude
-Code's startup settings without starting a model turn or resuming jobs.
-An advertised model still requires access on the active account.
-
-Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. The
-bridge runs your repository checks and uses the opposite family to verify
-the worker’s result. Run the matching example from the origin session in a
-Git checkout with both CLIs and tmux available. Replace the prompt and
-verification command with ones suited to your repository.
-
-```sh
-codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
-  --thread-id "$CODEX_THREAD_ID" --task-family coding --profile host --wait \
-  --verify-command '["npm","test"]' --prompt "Implement the requested change"
-```
-
-```sh
-codex-claude delegate --schema-version 2 --origin-family claude --worker-family codex \
-  --task-family coding --profile host --wait \
-  --verify-command '["npm","test"]' --prompt "Implement the requested change"
-```
-
-For a Claude origin, `delegate`, `wait` and `status` use `--thread-id` first, then `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` in that order. The companion session hook exports the last one. If none is set, pass the same Claude session UUID with `--thread-id` on each command. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
-
-### Codex to Claude in schema v1
-
-The original 1.2.0 workflow remains available.
-
-> A durable Codex-to-Claude control plane with tmux process ownership, recovery,
-> collaboration, result delivery, and independent verification.
-
-> **Delegate to Claude from Codex, keep control, and get verified work back.**
-
-**Identity:** this is an independent community project by Kennedy Umege. It is
-not affiliated with or endorsed by OpenAI or Anthropic. OpenAI's
-`openai/codex-plugin-cc` is a Claude Code plugin that invokes Codex; this project
-lets Codex supervise durable Claude workers and, with schema v2, lets Claude
-supervise Codex workers.
-This project was renamed from `codex-plugin-cc` to `codex-claude-companion` to
-avoid confusion with OpenAI's plugin of that name; the legacy `codex-plugin-cc`
-npm package is deprecated and forwards here. See
-[the identity and migration contract](docs/bridge-migration.md).
-
-The bridge keeps the originating Codex task responsive while a Claude worker is
-owned by a named tmux session. A detached local broker records heartbeats,
-leases, ordered collaboration messages, recovery state, delivery acknowledgement,
-and verification evidence. When a delegation finishes, the bridge runs the
-origin-supplied verification command as a bounded local subprocess with a
-secret-stripped environment. A separate ephemeral, read-only Codex process
-then independently reviews the recorded outcome; it does not hardcode a GPT
-model.
-
-The package has three explicit surfaces: the durable bridge, a legacy writable
-Claude workspace, and isolated read-only review lanes. Reviews can use Claude Code's
-current Opus alias, including the Opus 1M long-context alias, with `Read`,
-`Glob`, `Grep`, Task sub-agents, and domain-fenced web access. They do not get
-`Edit`, `Write`, Bash, raw shell, or repository-controlled Claude settings by
-default. Every elite-tier finding must cite tool-call evidence, and malformed
-structured output fails closed.
-
-## Review automation (maintainer)
-
-- **Copilot automatic code review** is enabled on `main` (including draft PRs) via the repository ruleset *Automatic Copilot code review*.
-- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.github/CODEOWNERS).
-- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.coderabbit.yaml).
 
 ## 60-Second Quickstart
 
@@ -224,6 +192,70 @@ Codex slash commands are available once the plugin marketplace is loaded:
 `/claude-review:workspace`, `/claude-review:review`,
 `/claude-review:elite-review`, `/claude-review:deep-review`,
 `/claude-review:security-review`, and `/claude-review:doctor`.
+
+## Delegate in either direction with 1.3.0
+
+Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
+the Codex and Claude model choices, and the effort levels each CLI advertises.
+Add `--json` for scripts. The command reads the Codex model catalog and Claude
+Code's startup settings without starting a model turn or resuming jobs.
+An advertised model still requires access on the active account.
+
+Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. The
+bridge runs your repository checks and uses the opposite family to verify
+the worker’s result. Run the matching example from the origin session in a
+Git checkout with both CLIs and tmux available. Replace the prompt and
+verification command with ones suited to your repository.
+
+```sh
+codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
+  --thread-id "$CODEX_THREAD_ID" --task-family coding --profile host --wait \
+  --verify-command '["npm","test"]' --prompt "Implement the requested change"
+```
+
+```sh
+codex-claude delegate --schema-version 2 --origin-family claude --worker-family codex \
+  --task-family coding --profile host --wait \
+  --verify-command '["npm","test"]' --prompt "Implement the requested change"
+```
+
+For a Claude origin, `delegate`, `wait` and `status` use `--thread-id` first, then `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` in that order. The companion session hook exports the last one. If none is set, pass the same Claude session UUID with `--thread-id` on each command. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Claude Code's factory settings let no background worker write, so allow edits for the project (`"permissions": { "defaultMode": "acceptEdits" }` in `.claude/settings.json`) or choose `--profile trusted-autonomous`, which lets the worker change files and run commands as your user without asking. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
+
+### Codex to Claude in schema v1
+
+The original 1.2.0 workflow remains available.
+
+> A durable Codex-to-Claude control plane with tmux process ownership, recovery,
+> collaboration, result delivery, and independent verification.
+
+> **Delegate to Claude from Codex, keep control, and get verified work back.**
+
+**Identity:** this is an independent community project by Kennedy Umege. It is
+not affiliated with or endorsed by OpenAI or Anthropic. OpenAI's
+`openai/codex-plugin-cc` is a Claude Code plugin that invokes Codex; this project
+lets Codex supervise durable Claude workers and, with schema v2, lets Claude
+supervise Codex workers.
+This project was renamed from `codex-plugin-cc` to `codex-claude-companion` to
+avoid confusion with OpenAI's plugin of that name; the legacy `codex-plugin-cc`
+npm package is deprecated and forwards here. See
+[the identity and migration contract](docs/bridge-migration.md).
+
+The bridge keeps the originating Codex task responsive while a Claude worker is
+owned by a named tmux session. A detached local broker records heartbeats,
+leases, ordered collaboration messages, recovery state, delivery acknowledgement,
+and verification evidence. When a delegation finishes, the bridge runs the
+origin-supplied verification command as a bounded local subprocess with a
+secret-stripped environment. A separate ephemeral, read-only Codex process
+then independently reviews the recorded outcome; it does not hardcode a GPT
+model.
+
+The package has three explicit surfaces: the durable bridge, a legacy writable
+Claude workspace, and isolated read-only review lanes. Reviews can use Claude Code's
+current Opus alias, including the Opus 1M long-context alias, with `Read`,
+`Glob`, `Grep`, Task sub-agents, and domain-fenced web access. They do not get
+`Edit`, `Write`, Bash, raw shell, or repository-controlled Claude settings by
+default. Every elite-tier finding must cite tool-call evidence, and malformed
+structured output fails closed.
 
 ## Requirements
 
@@ -746,6 +778,12 @@ package version exactly:
 `package.json` version `X.Y.Z` is published only from tag `vX.Y.Z`; a
 prerelease smoke must first commit matching `X.Y.Z-rc.1` metadata before
 pushing tag `vX.Y.Z-rc.1`.
+
+## Review automation (maintainer)
+
+- **Copilot automatic code review** is enabled on `main` (including draft PRs) via the repository ruleset *Automatic Copilot code review*.
+- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.github/CODEOWNERS).
+- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.coderabbit.yaml).
 
 ## Repository Layout
 
