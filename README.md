@@ -19,6 +19,9 @@ codex-claude delegate --wait --origin-family claude \
   --verify-command '["npm","test"]' "Fix the failing test"
 ```
 
+Codex can only read in a project it does not trust yet. So run `codex` there once
+first and choose to trust the folder.
+
 **From Codex to Claude Code.** Ask Codex to run the same command with
 `--origin-family codex`, and allow it to run outside Codex's sandbox: it keeps
 its job records in your home folder and starts Claude Code. Claude Code asks
