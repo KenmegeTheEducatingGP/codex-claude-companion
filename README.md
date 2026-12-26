@@ -8,11 +8,11 @@ evidence before the job comes back to you.
 
 ```bash
 npm install -g codex-claude-companion
-codex-claude doctor
+codex-claude bridge-doctor
 ```
 
-**From Claude Code to Codex.** Ask Claude Code to run this in your project, with
-your own test command and task:
+**From Claude Code to Codex.** Ask Claude Code to run this in your project, which
+must be a Git repository, with your own test command and task:
 
 ```bash
 codex-claude delegate --wait --origin-family claude \
@@ -20,15 +20,16 @@ codex-claude delegate --wait --origin-family claude \
 ```
 
 **From Codex to Claude Code.** Ask Codex to run the same command with
-`--origin-family codex`. Claude Code asks before it changes a file, and nobody
-can answer in a background job. So allow edits in this project first, in
-`.claude/settings.json`:
+`--origin-family codex`, and allow it to run outside Codex's sandbox: it keeps
+its job records in your home folder and starts Claude Code. Claude Code asks
+before it changes a file, and nobody can answer in a background job. So allow
+edits in this project first. Add this to `.claude/settings.json`:
 
 ```json
 { "permissions": { "defaultMode": "acceptEdits" } }
 ```
 
-**What "verified" means.** The bridge ran your test command itself after the
+**What "verified" means.** `codex-claude` ran your test command itself after the
 worker had finished, and it passed. A fresh session of the other model then
 looked at the test results and the list of changed files and said yes. It does
 not review the code. That stays with you.
