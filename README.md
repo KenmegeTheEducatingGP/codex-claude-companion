@@ -1,7 +1,7 @@
 # Codex-Claude Bridge
 
-[![CI](https://github.com/Kenmege/codex-claude-companion/actions/workflows/pull-request-ci.yml/badge.svg)](https://github.com/Kenmege/codex-claude-companion/actions/workflows/pull-request-ci.yml)
-[![CodeQL](https://github.com/Kenmege/codex-claude-companion/actions/workflows/codeql.yml/badge.svg)](https://github.com/Kenmege/codex-claude-companion/actions/workflows/codeql.yml)
+[![CI](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml)
+[![CodeQL](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15660/badge)](https://www.bestpractices.dev/projects/15660)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen.svg)](#requirements)
@@ -73,8 +73,8 @@ structured output fails closed.
 ## Review automation (maintainer)
 
 - **Copilot automatic code review** is enabled on `main` (including draft PRs) via the repository ruleset *Automatic Copilot code review*.
-- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/Kenmege/codex-claude-companion/blob/main/.github/CODEOWNERS).
-- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/Kenmege/codex-claude-companion/blob/main/.coderabbit.yaml).
+- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.github/CODEOWNERS).
+- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.coderabbit.yaml).
 
 ## 60-Second Quickstart
 
@@ -100,12 +100,12 @@ codex-claude bridge-doctor --json
 `codex-plugin-cc@1.1.1` was the last stable release before the durable bridge.
 Upgrading from `1.2.0-rc.1` automatically migrates the job-state index once;
 jobs from older versions keep their summaries. Both executable names remain
-supported. See [the 1.3.0 release notes](https://github.com/Kenmege/codex-claude-companion/blob/v1.3.0/RELEASE_NOTES_v1.3.0.md).
+supported. See [the 1.3.0 release notes](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/v1.3.0/RELEASE_NOTES_v1.3.0.md).
 
 For source development or an unpublished-commit test:
 
 ```bash
-git clone https://github.com/Kenmege/codex-claude-companion.git
+git clone https://github.com/KenmegeTheEducatingGP/codex-claude-companion.git
 cd codex-claude-companion
 npm install -g .
 codex-claude enable
@@ -733,13 +733,13 @@ npm run pack:check
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are tested and reviewed.
 Report bugs and request features in the
-[issue tracker](https://github.com/Kenmege/codex-claude-companion/issues);
+[issue tracker](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/issues);
 report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 The npm package intentionally omits `package.json.private` so npmjs publishing
 can run when explicitly enabled. The release workflow validates tags and only
 publishes when repository variable `NPMJS_PUBLISH_ENABLED=true` and the npm
-trusted publisher for the `Kenmege/codex-claude-companion` `release.yml` workflow is
+trusted publisher for the `KenmegeTheEducatingGP/codex-claude-companion` `release.yml` workflow is
 configured. GitHub OIDC supplies short-lived publishing access; the workflow
 does not use a long-lived npm publishing secret. Release tags must match the
 package version exactly:

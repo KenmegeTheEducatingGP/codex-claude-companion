@@ -430,7 +430,7 @@ test("package.json shape supports public npm publish", () => {
   assert.ok(Array.isArray(packageJson.files));
   assert.ok(packageJson.files.length > 0);
   assert.equal(typeof packageJson.repository?.url, "string");
-  assert.match(packageJson.repository.url, /Kenmege\/codex-claude-companion/);
+  assert.match(packageJson.repository.url, /KenmegeTheEducatingGP\/codex-claude-companion/);
 });
 
 test("npmjs release configuration is public and trusted-publisher safe", () => {
@@ -443,7 +443,7 @@ test("npmjs release configuration is public and trusted-publisher safe", () => {
   assert.equal(packageJson.name, "codex-claude-companion");
   assert.match(
     packageJson.repository.url,
-    /^(git\+)?https:\/\/github\.com\/Kenmege\/codex-claude-companion\.git$/
+    /^(git\+)?https:\/\/github\.com\/KenmegeTheEducatingGP\/codex-claude-companion\.git$/
   );
   assert.deepEqual(packageJson.publishConfig, {
     registry: "https://registry.npmjs.org",
@@ -670,7 +670,7 @@ test("public trust metadata is attribution-safe and precise", () => {
   assert.match(readme, /not affiliated with or endorsed by OpenAI or Anthropic/i);
   assert.match(readme, /OpenAI's Apache-2\.0 Codex plugin reference/);
   assert.equal(
-    security.includes("github.com/Kenmege/codex-claude-companion/security/advisories/new"),
+    security.includes("github.com/KenmegeTheEducatingGP/codex-claude-companion/security/advisories/new"),
     true
   );
   assert.equal(

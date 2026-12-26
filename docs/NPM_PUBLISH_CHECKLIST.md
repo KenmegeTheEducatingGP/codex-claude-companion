@@ -47,7 +47,7 @@ Registry state can change. Re-run the checks immediately before publishing.
 4. Enable the publish gate only when the next tag should publish:
 
    ```bash
-   gh variable set NPMJS_PUBLISH_ENABLED --body true --repo Kenmege/codex-claude-companion
+   gh variable set NPMJS_PUBLISH_ENABLED --body true --repo KenmegeTheEducatingGP/codex-claude-companion
    ```
 
 ## Pre-Publish Verification

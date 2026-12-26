@@ -126,11 +126,11 @@ equally to every auth mode. Fork PRs never reach checkout or a Claude step.
 ## Reporting
 
 For the repository automation boundary, see the
-[Claude workflow security rationale](https://github.com/Kenmege/codex-claude-companion/blob/main/docs/security/claude-workflow.md), including
+[Claude workflow security rationale](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/docs/security/claude-workflow.md), including
 the collaborator and fork checks and the conditions for reopening CodeQL alerts.
 
 Report vulnerabilities through GitHub Security Advisories:
-https://github.com/Kenmege/codex-claude-companion/security/advisories/new
+https://github.com/KenmegeTheEducatingGP/codex-claude-companion/security/advisories/new
 
 Do not open a public issue containing exploit details, tokens, patient data, or workspace paths.
 

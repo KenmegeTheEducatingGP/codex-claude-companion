@@ -124,7 +124,7 @@ if (packageJson.name !== "codex-claude-companion") {
 }
 
 const repositoryUrl = packageJson.repository?.url?.replace(/^git\+/, "");
-if (repositoryUrl !== "https://github.com/Kenmege/codex-claude-companion.git") {
+if (repositoryUrl !== "https://github.com/KenmegeTheEducatingGP/codex-claude-companion.git") {
   throw new Error(
     "package.json repository.url must point at the canonical GitHub repository (with or without the git+ prefix)."
   );

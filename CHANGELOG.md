@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format follows Keep a Changelog and this project uses Semantic Versioning.
 
-## [1.3.0] — 2026-12-25
+## [1.3.0] — 2026-12-26
 
 ### Added
 
@@ -27,6 +27,12 @@ The format follows Keep a Changelog and this project uses Semantic Versioning.
   (including code run in spawned child processes) and prints a line, branch and
   function summary for the shipped source; CI publishes it on the Linux Node 22
   job. The reporter is development-only and not part of the npm package.
+
+### Changed
+
+- Package metadata, links, issue forms and the release guide name the
+  repository's current address, `KenmegeTheEducatingGP/codex-claude-companion`.
+  The npm package name and the commands stay the same.
 
 ### Two-way contracts, the host profile, and the config file
 
