@@ -60,7 +60,6 @@
 **Files:**
 - Modify: `README.md`
 - Create: `docs/demo/2-minute-demo.md`
-- Create: `docs/launch/x-announcement-draft.md`
 - Create: `docs/NPM_PUBLISH_CHECKLIST.md`
 
 **Steps:**

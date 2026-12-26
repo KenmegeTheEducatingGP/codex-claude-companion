@@ -36,7 +36,7 @@ Registry state can change. Re-run the checks immediately before publishing.
    ```
 
 2. In the npm package settings, add an npm trusted publisher for GitHub Actions
-   with owner `Kenmege`, repository `codex-claude-companion`, workflow filename
+   with owner `KenmegeTheEducatingGP`, repository `codex-claude-companion`, workflow filename
    `release.yml`, and allowed action `npm publish`. Leave the environment blank
    unless the workflow is updated to use that exact GitHub environment.
 

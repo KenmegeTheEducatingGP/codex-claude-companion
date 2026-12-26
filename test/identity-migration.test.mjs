@@ -54,7 +54,8 @@ test("identity documentation distinguishes the two product directions", () => {
   assert.match(launchGuide, /not affiliated with or endorsed by OpenAI or Anthropic/i);
   assert.match(launchGuide, /openai\/codex-plugin-cc[\s\S]{0,180}Claude Code[\s\S]{0,80}Codex/i);
   assert.match(launchGuide, /this bridge[\s\S]{0,180}Codex[\s\S]{0,80}Claude/i);
-  assert.match(launchGuide, /separate from CAMPUS/i);
+  assert.match(launchGuide, /no other orchestration system is needed to install, launch, supervise, recover, or verify a bridge job\./i);
+  assert.doesNotMatch(launchGuide, /separate from [A-Z]{3,}/);
   assert.doesNotMatch(launchGuide, /npm install -g @kenmege\/codex-claude-bridge/i);
 });
 
