@@ -1,12 +1,12 @@
 # Codex-Claude Bridge
 
-[![CI](https://github.com/Kenmege/codex-claude-companion/actions/workflows/pull-request-ci.yml/badge.svg)](https://github.com/Kenmege/codex-claude-companion/actions/workflows/pull-request-ci.yml)
-[![CodeQL](https://github.com/Kenmege/codex-claude-companion/actions/workflows/codeql.yml/badge.svg)](https://github.com/Kenmege/codex-claude-companion/actions/workflows/codeql.yml)
+[![CI](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/pull-request-ci.yml)
+[![CodeQL](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml/badge.svg)](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/actions/workflows/codeql.yml)
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15660/badge)](https://www.bestpractices.dev/projects/15660)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.18-brightgreen.svg)](#requirements)
 
-## 1.3.0 release candidate: delegate in either direction
+## Delegate in either direction with 1.3.0
 
 Run `codex-claude bridge-doctor --models` to see the installed CLI versions,
 the Codex and Claude model choices, and the effort levels each CLI advertises.
@@ -14,7 +14,11 @@ Add `--json` for scripts. The command reads the Codex model catalog and Claude
 Code's startup settings without starting a model turn or resuming jobs.
 An advertised model still requires access on the active account.
 
-The 1.3.0 candidate is unreleased. Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. Run these from the origin session in a Git checkout with both CLIs and tmux available. Replace the prompt and verification command for your repository:
+Schema v2 lets Codex delegate to Claude and Claude delegate to Codex. The
+bridge runs your repository checks and uses the opposite family to verify
+the worker’s result. Run the matching example from the origin session in a
+Git checkout with both CLIs and tmux available. Replace the prompt and
+verification command with ones suited to your repository.
 
 ```sh
 codex-claude delegate --schema-version 2 --origin-family codex --worker-family claude \
@@ -30,7 +34,9 @@ codex-claude delegate --schema-version 2 --origin-family claude --worker-family 
 
 For a Claude origin, `delegate`, `wait` and `status` use `--thread-id` first, then `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` in that order. The companion session hook exports the last one. If none is set, pass the same Claude session UUID with `--thread-id` on each command. `--wait` waits for delivery and enables live-origin handling. `--live-origin` enables that handling without blocking on `--wait`. An optional `--config /path/to/config.json` selects a config explicitly; an invalid or missing explicit config and invalid extensions fail instead of silently falling back. The `host` profile leaves permissions to the worker host. Verification uses the opposite family and the supplied commands; inspect the result and receipt for verification and worker settings. Recovery retains each job's original schema and recorded choices. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
 
-The following overview describes the published 1.2.0 Codex-to-Claude baseline; v2 adds the reverse direction.
+### Codex to Claude in schema v1
+
+The original 1.2.0 workflow remains available.
 
 > A durable Codex-to-Claude control plane with tmux process ownership, recovery,
 > collaboration, result delivery, and independent verification.
@@ -40,7 +46,8 @@ The following overview describes the published 1.2.0 Codex-to-Claude baseline; v
 **Identity:** this is an independent community project by Kennedy Umege. It is
 not affiliated with or endorsed by OpenAI or Anthropic. OpenAI's
 `openai/codex-plugin-cc` is a Claude Code plugin that invokes Codex; this project
-runs in the opposite direction, letting Codex supervise durable Claude workers.
+lets Codex supervise durable Claude workers and, with schema v2, lets Claude
+supervise Codex workers.
 This project was renamed from `codex-plugin-cc` to `codex-claude-companion` to
 avoid confusion with OpenAI's plugin of that name; the legacy `codex-plugin-cc`
 npm package is deprecated and forwards here. See
@@ -66,12 +73,12 @@ structured output fails closed.
 ## Review automation (maintainer)
 
 - **Copilot automatic code review** is enabled on `main` (including draft PRs) via the repository ruleset *Automatic Copilot code review*.
-- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/Kenmege/codex-claude-companion/blob/main/.github/CODEOWNERS).
-- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/Kenmege/codex-claude-companion/blob/main/.coderabbit.yaml).
+- **Human review is required.** `main` needs an approving code-owner review, and automated reviewers (Copilot, CodeRabbit, Codex, Devin) may comment or approve, but only a code owner's approval satisfies that requirement. Pull requests are reviewed by a second party: `@Kenmege` and `@kenmege-claude` (Kennedy's machine account for Claude) co-own general paths and never approve their own pull requests, while workflow, release and security paths need `@Kenmege`'s review. See [`.github/CODEOWNERS`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.github/CODEOWNERS).
+- **CodeRabbit** is configured in [`.coderabbit.yaml`](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/main/.coderabbit.yaml).
 
 ## 60-Second Quickstart
 
-`codex-claude-companion@1.2.0` is the current stable release on npm
+`codex-claude-companion@1.3.0` is the current stable release on npm
 dist-tag `latest`. Install the stable bridge:
 
 ```bash
@@ -84,7 +91,7 @@ codex-claude bridge-doctor --json
 Or pin this release explicitly:
 
 ```bash
-npm install -g codex-claude-companion@1.2.0
+npm install -g codex-claude-companion@1.3.0
 codex-claude enable
 codex-claude doctor
 codex-claude bridge-doctor --json
@@ -93,12 +100,12 @@ codex-claude bridge-doctor --json
 `codex-plugin-cc@1.1.1` was the last stable release before the durable bridge.
 Upgrading from `1.2.0-rc.1` automatically migrates the job-state index once;
 jobs from older versions keep their summaries. Both executable names remain
-supported. See [the release notes](https://github.com/Kenmege/codex-claude-companion/blob/v1.2.0/RELEASE_NOTES_v1.2.0.md).
+supported. See [the 1.3.0 release notes](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/v1.3.0/RELEASE_NOTES_v1.3.0.md).
 
 For source development or an unpublished-commit test:
 
 ```bash
-git clone https://github.com/Kenmege/codex-claude-companion.git
+git clone https://github.com/KenmegeTheEducatingGP/codex-claude-companion.git
 cd codex-claude-companion
 npm install -g .
 codex-claude enable
@@ -144,8 +151,8 @@ acknowledged; `3` means the terminal job failed or did not satisfy verification
 and delivery; `4` means Claude has a pending question that needs a reply. A wait
 timeout is an operational error and exits nonzero with a diagnostic.
 
-Run `wait` from the Codex session that delegated the job (its `CODEX_THREAD_ID`
-equals the job's origin thread) to receive the result there: that `wait` holds
+Run `wait` from the Codex thread or Claude session that delegated the job.
+For live delivery, the originating session's `wait` holds
 the job's waiter lease and prints the result, in plain text as well as in
 `--json`, and acknowledges the delivery only after the output was written. Any
 other caller only observes. If the origin was busy and no `wait` was running, the
@@ -420,7 +427,7 @@ you know up-front whether the budget cap will apply.
 
 The bridge contracts now have a schemaVersion 2 that describes delegation in
 both directions: Codex to Claude, and Claude to Codex. The verifier is always
-the other family. The v2 CLI selects these contracts explicitly; existing 1.x
+the other family. The v2 CLI selects these contracts explicitly; existing v1
 jobs remain readable and retain their original schema during recovery.
 
 - **`host` profile.** For a schemaVersion 2 request, `host` passes no
@@ -726,13 +733,13 @@ npm run pack:check
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how changes are tested and reviewed.
 Report bugs and request features in the
-[issue tracker](https://github.com/Kenmege/codex-claude-companion/issues);
+[issue tracker](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/issues);
 report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 The npm package intentionally omits `package.json.private` so npmjs publishing
 can run when explicitly enabled. The release workflow validates tags and only
 publishes when repository variable `NPMJS_PUBLISH_ENABLED=true` and the npm
-trusted publisher for the `Kenmege/codex-claude-companion` `release.yml` workflow is
+trusted publisher for the `KenmegeTheEducatingGP/codex-claude-companion` `release.yml` workflow is
 configured. GitHub OIDC supplies short-lived publishing access; the workflow
 does not use a long-lived npm publishing secret. Release tags must match the
 package version exactly:

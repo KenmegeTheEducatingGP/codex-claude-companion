@@ -1,9 +1,8 @@
 # Codex-Claude Bridge identity and migration
 
 This document records naming and compatibility for the shipped bridge.
-`codex-claude-companion@1.2.0` is the current stable release on npm
-dist-tag `latest`. It preserves the historical release-candidate approval and
-unscoped cutover decision for `codex-claude-companion`.
+`codex-claude-companion@1.3.0` is the current stable release on npm
+dist-tag `latest`.
 
 ## Product identity
 
@@ -35,7 +34,8 @@ migration with alias and rollback tests.
 The public qualifier is **Codex-Claude Bridge by Kenmege**. It is an independent
 community project and is not affiliated with or endorsed by OpenAI or
 Anthropic. OpenAI's `openai/codex-plugin-cc` is a Claude Code-to-Codex plugin;
-the published 1.2.0 bridge is a Codex-to-Claude control plane; unreleased 1.3.0 develops the reverse direction too. OpenAI-derived plugin manifests,
+the 1.2.0 bridge introduced durable Codex-to-Claude delegation. Version 1.3.0
+adds durable Claude-to-Codex delegation. OpenAI-derived plugin manifests,
 command conventions, and bundled components retain their applicable copyright
 notices and attribution. Product-owned identity remains separate from upstream
 attribution.
@@ -50,8 +50,8 @@ decision to publish under the unscoped `codex-claude-companion` name (scoped pla
 dropped: name-family confusion and discoverability — the unscoped
 `codex-claude-bridge` name is already occupied by an unrelated third party, and
 the scoped `@kenmege/codex-claude-bridge` candidate shared that confusable
-"bridge" family). The stable release is `codex-claude-companion@1.2.0`, using
-npm dist-tag `latest`. The rc.1 approval is retained below as historical evidence.
+"bridge" family). Version 1.2.0 used the unscoped name. The earlier
+rc.1 approval below applies only to that prerelease.
 
 ## Migration sequence
 
@@ -79,7 +79,7 @@ each public package release:
 
 - verified npmjs authentication and trusted-publisher control for
   `codex-claude-companion`;
-- clean-install parity between the release candidate and the stable package
+- clean-install parity between the proposed build and the stable package
   before the legacy `codex-plugin-cc` name becomes a shim;
 - successful trusted publisher, provenance, badges, workflows, and repository
   redirects against the `codex-claude-companion` repository;
@@ -101,14 +101,14 @@ evidence above.
 
 This section covers the contract and configuration layer for delegation in both
 directions: Codex to Claude and Claude to Codex. The CLI accepts schema v2
-flags; existing 1.x jobs retain their original contracts through recovery.
+flags; existing schema v1 jobs retain their original contracts through recovery.
 
 ### Versioned contracts
 
 Each file under `schemas/` (request, event, message operation, result, receipt)
 is now a `oneOf` union on `schemaVersion`:
 
-- `$defs.v1` is the 1.2.0 contract, unchanged. A test pins its digest, so a 1.x
+- `$defs.v1` is the 1.2.0 contract, unchanged. A test pins its digest, so a v1
   document validates exactly as before, with the same error messages.
 - `$defs.v2` adds:
   - an origin family (`codex` or `claude`) and a worker family;
@@ -137,7 +137,7 @@ is now a `oneOf` union on `schemaVersion`:
     the continuation and repair attempts.
 - In v2, events and message operations can come from either family. The
   validators check each author against the job's origin and worker families
-  and keep the roles 1.x fixed: `progress`, `question`, `blocked`, `completed`,
+  and keep the roles defined by schema v1: `progress`, `question`, `blocked`, `completed`,
   `failed` and `cancelled` come from the worker, `cancel_requested` from the
   origin, a pending message from the origin, and an acknowledgement from the
   worker. The bridge may also write any of these events except a `question`.
@@ -149,14 +149,14 @@ Any other `schemaVersion` is a schema error that names the supported versions.
 `scripts/lib/bridge-compat.mjs` reads every supported version into one internal
 layout, the v2 field layout:
 
-- `toInternalRequest(doc)` maps a 1.x request to a Codex origin, a Claude worker
+- `toInternalRequest(doc)` maps a v1 request to a Codex origin, a Claude worker
   and the Codex read-only verifier. `claudeSessionId` becomes `workerSessionId`,
   and `effectiveClaudePermissionArgs` becomes `effectiveWorkerArgs`.
 - `toInternalResult(doc)` does the same for results.
-- `schemaVersion` keeps the persisted version. A 1.x job already in flight
-  therefore finishes under 1.x semantics.
-- The conversion is lossless: every 1.x fixture converts back unchanged with
-  `toV1Request` and `toV1Result`. A document that 1.x cannot express is
+- `schemaVersion` keeps the persisted version. An in-flight v1 job
+  therefore finishes under v1 semantics.
+- The conversion is lossless: every v1 fixture converts back unchanged with
+  `toV1Request` and `toV1Result`. A document that v1 cannot express is
   refused, never truncated.
 
 ### The host profile
@@ -175,7 +175,7 @@ would override the host's own configuration:
 A model or an effort is sent only when routing resolved one; otherwise the
 host's own configuration chooses them. Read-only access comes only from an
 explicit `review-readonly`. Requests built without a `schemaVersion` are still
-1.x requests, and `host` is not a 1.x profile.
+v1 requests. Only schema v2 supports `host`.
 
 ### The config file
 
@@ -206,7 +206,7 @@ not read this file. Example:
 - `defaults.maxRepairs` accepts 0 or 1, matching the CLI and broker.
 - `defaults.profile` cannot be `sandbox-autonomous`. `overagePolicy` accepts only
   `stop`: the bridge never continues into overage billing.
-- `reviewLanePolicy` is `host`, `review-readonly`, `standard` or `null` (1.x
+- `reviewLanePolicy` is `host`, `review-readonly`, `standard` or `null` (v1
   behaviour); it never grants `trusted-autonomous`.
 - `routing` maps a task family to a worker family, a model and an effort. A
   field left out, or `null`, is left to the host configuration.
@@ -280,9 +280,13 @@ defence against the extension's author.
 
 A release that reads only schemaVersion 1 cannot run a v2 job. Before
 downgrading, settle or cancel the non-terminal v2 jobs (`codex-claude list
---json`, then `codex-claude cancel <id>`). 1.x jobs stay readable by every
-version, and older versions ignore the config file.
+--json`, then `codex-claude cancel <id>`). The 1.2.0 bridge can read v1 jobs
+and ignores the v2 config file.
 
-## Unreleased 1.3.0 migration
+## Upgrading from 1.2.0 to 1.3.0
 
-Schema v2 is additive. Existing v1 jobs retain their original on-disk schema through recovery; do not rewrite in-flight jobs to migrate them. Keep the established command names, state and attribution. Version 1.2.0 remains the historical published baseline; this development version is not a release announcement. See [runtime compatibility](bridge-runtime-compatibility.md) for configuration and examples.
+Keep the existing state directory and command names. Jobs created with schema
+v1 keep their original on-disk format during recovery. For new jobs, select
+`--schema-version 2` and set `--origin-family` and `--worker-family` to
+opposite families. See [runtime compatibility](bridge-runtime-compatibility.md)
+for examples.

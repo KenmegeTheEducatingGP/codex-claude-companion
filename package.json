@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kenmege/codex-claude-companion.git"
+    "url": "git+https://github.com/KenmegeTheEducatingGP/codex-claude-companion.git"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",

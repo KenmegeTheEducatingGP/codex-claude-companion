@@ -1,20 +1,57 @@
-# Codex-Claude Bridge 1.3.0 — unreleased draft
+# Codex-Claude Bridge v1.3.0
 
-This additive development version extends durable delegation in both directions between Codex and Claude. Schema v1 jobs retain their existing artifacts and recovery path. Schema v2 introduces host-profile routing, validated configuration and extensions, live-origin delivery and opposite-family independent verification.
+## Durable delegation in both directions
 
-The existing Codex-supervised Claude coding workspace remains available. In that v1 workspace, the bridge never launches a nested Codex process; independent Codex verification uses a separate ephemeral, read-only process. V2 separately supports a Codex worker for a Claude origin.
+Schema v2 lets Claude delegate a job to Codex as well as Codex to Claude.
+The bridge runs the repository checks supplied by the origin. Codex reviews
+a Claude worker’s result, and a fresh Claude verifier reviews a Codex worker’s
+result. The receipt records verification and delivery separately.
 
-A host profile leaves permissions to the host. Configuration, extension and verification failures must be surfaced; recovery preserves recorded decisions and avoids an automatic second turn after an ambiguous crash. See [runtime compatibility](docs/bridge-runtime-compatibility.md) and [migration](docs/bridge-migration.md).
+- Use `delegate --schema-version 2` with `--origin-family`, `--worker-family`,
+  a prompt and a `--verify-command` JSON argv array. The [README](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/v1.3.0/README.md)
+  shows both directions and how to identify the originating session.
+- Use `--wait` to receive the result in the same command or `--live-origin`
+  to return immediately and collect it later with `wait <job-id>`. The waiter
+  prints the result before acknowledging delivery. The heading identifies
+  the originating Claude session or Codex thread.
+- The `host` profile leaves permissions to the worker’s host. Use `--config`
+  for routing and extensions. The CLI rejects missing explicit config files
+  and invalid extensions before creating a job.
+- Run `codex-claude bridge-doctor --models` to inspect model and effort
+  choices. For Codex workers, unsupported configured effort is omitted with
+  a receipt warning. Unsupported explicit `--effort` fails before launch.
 
-The published 1.2.0 release remains the historical baseline. This draft is not evidence of release or completed validation. Codex-Claude Bridge by Kenmege is an independent community project, not affiliated with or endorsed by OpenAI or Anthropic; upstream notices and attribution remain applicable.
+## Install the stable release
 
-## Using the candidate
+`codex-claude-companion@1.3.0` is the current stable release on npm
+dist-tag `latest`. Install the stable bridge:
 
-Use `codex-claude delegate --schema-version 2` with `--origin-family` and `--worker-family`, a session `--thread-id`, `--profile host`, a JSON argv `--verify-command`, and `--prompt`. `--wait` returns through the live origin; `--live-origin` enables live delivery without waiting. Claude origins can omit `--thread-id` when `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID` or `CODEX_COMPANION_SESSION_ID` supplies the session UUID. Optional `--config` selects routing and extensions; invalid configuration or extension failures stop the request. See the README for both command examples.
+```bash
+npm install -g codex-claude-companion
+codex-claude enable
+codex-claude doctor
+codex-claude bridge-doctor --json
+```
 
-V1 jobs recover in their original schema. V2 recovery checks recorded choices, and receipts record worker and verification evidence. Repository checks and opposite-family verification must succeed for successful completion.
+Or pin this release explicitly:
 
-V2 Codex workers validate supplied effort against the selected binary and
-account's live model list before launch. Unsupported configured effort is
-dropped with a receipt warning; unsupported explicit `--effort` fails before
-launch. No model or effort is substituted. See the [migration guide](docs/bridge-migration.md#the-config-file).
+```bash
+npm install -g codex-claude-companion@1.3.0
+```
+
+## Upgrade
+
+Jobs created with the 1.2.0 schema keep their original artifacts and recovery
+path. Without v2 options or configuration, delegation defaults to schema v1.
+The Codex-supervised Claude coding workspace remains available. In that
+workspace the bridge never launches a nested Codex process. Independent
+verification uses a separate ephemeral, read-only Codex process.
+
+Upgrading from `1.2.0-rc.1` automatically migrates the job-state index once.
+Jobs from older versions keep their summaries. Both `codex-claude` and
+`codex-claude-review` remain supported. `codex-plugin-cc@1.1.1` was the last stable release before the durable bridge.
+
+See [runtime compatibility](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/v1.3.0/docs/bridge-runtime-compatibility.md) and
+[migration](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/blob/v1.3.0/docs/bridge-migration.md) for configuration and recovery details.
+
+Codex-Claude Bridge by Kenmege is an independent community project, not affiliated with or endorsed by OpenAI or Anthropic. Upstream notices and attribution remain applicable.

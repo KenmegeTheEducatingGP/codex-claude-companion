@@ -454,7 +454,7 @@
       <p class="section-intro">OpenAI's <code>openai/codex-plugin-cc</code> lets Claude Code invoke Codex. This bridge runs in the opposite direction: Codex supervises Claude through a durable control plane. It is an independent community project by Kennedy Umege and is not affiliated with or endorsed by OpenAI or Anthropic.</p>
       <div class="callout">
         <span class="icon" aria-hidden="true">↗</span>
-        <p><strong>Separate system, separate purpose.</strong> This bridge is separate from CAMPUS. CAMPUS is not required to install, launch, supervise, recover, or verify a bridge job.</p>
+        <p><strong>One bridge, nothing else to run.</strong> No other orchestration system is needed to install, launch, supervise, recover, or verify a bridge job.</p>
       </div>
     </section>
 
@@ -487,14 +487,14 @@
           <div class="step-no">1</div>
           <div>
             <h3>Install the stable bridge</h3>
-            <p><code>codex-claude-companion@1.2.0</code> is the current stable release on npm dist-tag <code>latest</code>. Install the stable bridge with <code>delegate</code> and <code>bridge-doctor</code>.</p>
+            <p><code>codex-claude-companion@1.3.0</code> is the current stable release on npm dist-tag <code>latest</code>. Install the stable bridge with <code>delegate</code> and <code>bridge-doctor</code>; schema v2 delegates in either direction.</p>
             <div class="code-card">
               <div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Terminal - one-time setup</span><button class="copy" type="button" aria-label="Copy one-time setup commands" aria-live="polite">Copy</button></div>
               <pre><code><span class="cmd">npm</span> install -g codex-claude-companion
 <span class="cmd">codex-claude</span> enable
 <span class="comment"># Restart Codex CLI after enable completes.</span></code></pre>
             </div>
-            <p>To pin this release explicitly, use <code>npm install -g codex-claude-companion@1.2.0</code>. Confirm the installed build reports <code>1.2.0</code> and exposes the new surface with <code>codex-claude --help</code>. The package is named <code>codex-claude-companion</code>; the legacy <code>codex-plugin-cc</code> name is deprecated. Do not treat OpenAI's repository of the same name as this bridge.</p>
+            <p>To pin this release explicitly, use <code>npm install -g codex-claude-companion@1.3.0</code>. Confirm <code>codex-claude --version</code> reports <code>1.3.0</code>. The package is named <code>codex-claude-companion</code>; the legacy <code>codex-plugin-cc</code> name is deprecated. Do not treat OpenAI's repository of the same name as this bridge.</p>
             <p><code>codex-plugin-cc@1.1.1</code> was the last stable release before the durable bridge. Upgrading from <code>1.2.0-rc.1</code> automatically migrates the job-state index once; jobs from older versions keep their summaries. Both executable names remain supported.</p>
           </div>
         </article>
@@ -644,7 +644,7 @@
       <p class="section-intro">Keep this block beside the task. Substitute the job ID and target-specific verification command.</p>
       <div class="code-card">
         <div class="code-head"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Terminal - complete reference</span><button class="copy" type="button" aria-label="Copy complete command reference" aria-live="polite">Copy</button></div>
-        <pre><code><span class="comment"># One-time source installation and registration (pre-release bridge)</span>
+        <pre><code><span class="comment"># One-time source installation and registration</span>
 <span class="cmd">cd</span> /absolute/path/to/codex-claude-companion
 <span class="cmd">npm</span> install -g .
 <span class="cmd">codex-claude</span> enable

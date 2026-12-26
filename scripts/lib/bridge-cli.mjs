@@ -594,15 +594,16 @@ function createOriginWaiter(jobId, bridgeOptions, delivery) {
 // `queued` holds the results this command delivers to the origin thread. In --json the payload
 // already carries the full result of its own job, so only other jobs' results are listed under
 // queuedResults. One write carries everything, so a failed write failed the whole delivery.
-async function outputWithQueuedResults(payload, queued, json, write = writeStdout) {
+async function outputWithQueuedResults(payload, queued, origin, json, write = writeStdout) {
   if (queued.length === 0) return output(payload, json, write);
   if (json) {
     const carriedJobId = payload.result == null ? null : payload.jobId;
     const others = queued.filter((entry) => entry.jobId !== carriedJobId);
     return output(others.length === 0 ? payload : { ...payload, queuedResults: others }, json, write);
   }
+  const destination = origin?.family === "claude" ? "Claude session" : "Codex thread";
   await write(
-    `Bridge results delivered to this Codex thread:\n${queued.map((entry) => redact(entry.prompt)).join("\n\n")}\n\n` +
+    `Bridge results delivered to this ${destination}:\n${queued.map((entry) => redact(entry.prompt)).join("\n\n")}\n\n` +
     renderOutput(payload, json)
   );
 }
@@ -708,7 +709,7 @@ async function delegate(argv, deps) {
       brokerPid: broker.pid,
       monitor: "detached durable broker",
       next: `codex-claude wait ${request.jobId}`
-    }, delivery.queued, options.json, deps.write);
+    }, delivery.queued, request.origin, options.json, deps.write);
   });
   if (options.wait) {
     return waitForJob(request.jobId, bridgeOptions, { json: options.json, originCaller: true, threadId: request.origin }, deps);
@@ -723,7 +724,7 @@ async function waitForJob(jobId, bridgeOptions, options, deps = {}) {
   const delivery = createOriginDelivery();
   const emit = (payload) => writeToOrigin(delivery, async () => {
     if (options.originCaller === true) await claimOriginThreadQueue(bridgeOptions, options.threadId, [jobId], delivery);
-    await outputWithQueuedResults(payload, delivery.queued, options.json, deps.write);
+    await outputWithQueuedResults(payload, delivery.queued, options.threadId, options.json, deps.write);
   });
   // Only the origin's own wait becomes the delivery route; any other caller
   // observes and never acknowledges.
@@ -1012,7 +1013,7 @@ export async function handleBridgeCommand(command, argv, deps = {}) {
     const delivery = createOriginDelivery();
     await writeToOrigin(delivery, async () => {
       if (originCaller) await claimOriginThreadQueue(bridgeOptions, callerThreadId, [jobId], delivery);
-      await outputWithQueuedResults(snapshot(jobId, bridgeOptions, { tolerateReceiptError: true }), delivery.queued, options.json, deps.write);
+      await outputWithQueuedResults(snapshot(jobId, bridgeOptions, { tolerateReceiptError: true }), delivery.queued, callerThreadId, options.json, deps.write);
     });
     return 0;
   }

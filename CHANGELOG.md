@@ -4,11 +4,13 @@ All notable changes to this project are documented in this file.
 
 The format follows Keep a Changelog and this project uses Semantic Versioning.
 
-## 1.3.0 (unreleased)
+## [1.3.0] — 2026-12-26
 
-- Develop additive schema v2 delegation in both directions, retaining v1 artifacts and recovery.
-- Add host-profile routing, extension validation, live-origin delivery and opposite-family verification. These changes require final integration and validation before release.
+### Added
 
+- Stable release with durable schema v2 jobs from Codex to Claude and from
+  Claude to Codex. Codex verifies Claude workers and a fresh Claude verifier
+  checks Codex workers. Existing schema v1 jobs retain their recovery path.
 - Add `bridge-doctor --models` and check Codex efforts against the selected
   account. Report unsupported configured efforts and reject unsupported explicit
   efforts when the model advertises its available levels.
@@ -21,31 +23,33 @@ The format follows Keep a Changelog and this project uses Semantic Versioning.
   POSIX process group after cancellation or timeout.
 - Resolve relative executable paths from the working directory and keep
   diagnostics for the other provider when one model probe fails.
-
-## [Unreleased]
-
-### Added
-
 - `npm run test:coverage` runs the full suite with Node's built-in coverage
   (including code run in spawned child processes) and prints a line, branch and
   function summary for the shipped source; CI publishes it on the Linux Node 22
   job. The reporter is development-only and not part of the npm package.
 
+### Changed
+
+- Package metadata, links, issue forms and the release guide name the
+  repository's current address, `KenmegeTheEducatingGP/codex-claude-companion`.
+  The npm package name and the commands stay the same.
+
 ### Two-way contracts, the host profile, and the config file
 
-- Every bridge schema is now a `oneOf` union on `schemaVersion`. The 1.2.0
+- The request, event, message operation, result and receipt schemas now use
+  a `oneOf` union on `schemaVersion`. The 1.2.0
   contract is kept unchanged as the v1 branch (a test pins its digest), and the
   v2 branch describes delegation in both directions: origin and worker families,
   a verifier of the other family, routing provenance (with the warnings the
   routing resolver reports), and receipts with the effective worker and verifier
   settings, the delivery route, the `queued` state and a verifier integrity
   record. A request or a receipt that continues its own job is refused.
-  Either family may author a v2 event in the role 1.x gave it: progress,
+  Either family may author a v2 event in the role schema v1 gave it: progress,
   questions, blocked, completed, failed and cancelled come from the job's
   worker family and a cancel request from its origin family, so an event
   written by the wrong side of the job is refused.
 - `scripts/lib/bridge-compat.mjs` reads every supported contract version into
-  one internal layout, so 1.x jobs stay readable and finish under 1.x
+  one internal layout, so v1 jobs stay readable and finish under v1
   semantics.
 - The `host` profile, for schemaVersion 2 requests, passes no permission,
   sandbox or approval setting, so the host configuration decides. Codex
@@ -70,14 +74,16 @@ The format follows Keep a Changelog and this project uses Semantic Versioning.
   receipt keeps are name and sha256 only; the broker's recovery record keeps the
   path. A routing rule that leaves the family to the host has its Codex effort
   checked against `defaults.workerFamily`.
-- The command-line flags that use these arrive in a later change; until then
-  every command keeps writing the 1.x contracts.
+- Select schema v2 with `--schema-version 2`, a v2 option or a bridge config
+  file. Without those, `delegate` defaults to schema v1.
 - Fixed: a trust profile name that matches an object prototype key, such as
   `toString`, is now reported as an unknown profile instead of failing later
   with a `TypeError`.
 
 ### Fixed
 
+- Plain-text delivery names the originating Claude session or Codex thread
+  in `delegate --wait`, `wait` and `status`.
 - Bridge delivery no longer rewrites the origin Codex thread's permissions. The
   bundled Codex client sent `sandbox: "read-only"` and `approvalPolicy: "never"`
   on every thread start and resume, and the app-server keeps such overrides in

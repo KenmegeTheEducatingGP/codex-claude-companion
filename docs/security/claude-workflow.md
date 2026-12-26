@@ -52,8 +52,8 @@ fall through to source-branch setup. The action can resolve a moving branch;
 the initial SHA checkout is not an immutable snapshot guarantee for its
 entire execution.
 
-[CodeQL alert #72](https://github.com/Kenmege/codex-claude-companion/security/code-scanning/72)
-and [alert #73](https://github.com/Kenmege/codex-claude-companion/security/code-scanning/73)
+[CodeQL alert #72](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/security/code-scanning/72)
+and [alert #73](https://github.com/KenmegeTheEducatingGP/codex-claude-companion/security/code-scanning/73)
 were dismissed as false positives on the basis of these controls. Reopen both
 alerts if any gate changes, and reassess this document when the action pin
 changes. The dismissal is specific to this collaborator-only, fork-excluding
